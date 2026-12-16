@@ -2,12 +2,13 @@
 <#
 .SYNOPSIS
   Build glide for Windows x64 with Freefall's brain bundled next to it:
-  packaging\out\glide-windows-x64.zip (glide.exe, brain\python\...).
+  packaging\out\glide-windows-x64.zip (glide.exe, glide-tray.exe, brain\python\...).
 
 .DESCRIPTION
   1. Freefall at the commit Cargo.toml pins, so the brain and the client
      crates come from one Freefall version.
-  2. glide.exe (cargo build --locked --release), with no build-machine paths.
+  2. glide.exe and glide-tray.exe (cargo build --locked --release), with no
+     build-machine paths.
   3. The python.org Windows embeddable Python, pinned by SHA-256, every
      executable file checked for its exact expected signer (Smart App Control
      runs signed code only).
@@ -68,20 +69,22 @@ Invoke-Checked "git checkout" { git -C $Freefall -c advice.detachedHead=false ch
 $Head = (git -C $Freefall rev-parse HEAD).Trim()
 if ($Head -ne $Rev) { throw "checked out $Head, expected $Rev" }
 
-Write-Host "2/5 glide.exe (release)"
+Write-Host "2/5 glide.exe and glide-tray.exe (release)"
 $CargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".cargo" }
 $PreviousRustFlags = $env:CARGO_ENCODED_RUSTFLAGS
 try {
   # Panic locations name the checkout and the cargo registry (the user name).
   # Encoded flags are split on 0x1F only, so paths with spaces stay whole.
   $env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$Root=glide", "--remap-path-prefix=$CargoHome=cargo") -join [char]0x1F
-  Invoke-Checked "cargo build" { cargo build --locked --release --manifest-path (Join-Path $Root "Cargo.toml") --bin glide }
+  Invoke-Checked "cargo build" { cargo build --locked --release --manifest-path (Join-Path $Root "Cargo.toml") --bin glide --bin glide-tray }
 } finally {
   $env:CARGO_ENCODED_RUSTFLAGS = $PreviousRustFlags
 }
 $TargetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $Root "target" }
 $Glide = Join-Path $Stage "glide.exe"
 Copy-Item -LiteralPath (Join-Path $TargetDir "release\glide.exe") -Destination $Glide
+$GlideTray = Join-Path $Stage "glide-tray.exe"
+Copy-Item -LiteralPath (Join-Path $TargetDir "release\glide-tray.exe") -Destination $GlideTray
 
 Write-Host "3/5 python.org embeddable Python $PythonVersion, checked and signed"
 $Archive = Join-Path $Out "python-$PythonVersion-embed-amd64.zip"
@@ -196,7 +199,7 @@ Copy-Item -LiteralPath (Join-Path $Root "NOTICE") -Destination (Join-Path $Stage
 
 # Nothing we built may name this machine's folders.
 $Needles = @($Root, $Freefall, $Stage, $CargoHome) | ForEach-Object { $_; $_.Replace('\', '/') } | Select-Object -Unique
-$Own = @(Get-Item -LiteralPath $Glide) +
+$Own = @(Get-Item -LiteralPath $Glide, $GlideTray) +
   @(Get-ChildItem -LiteralPath $SitePackages -Directory | Where-Object { $_.Name -eq "freefall" -or $_.Name -like "freefall-*.dist-info" } |
     Get-ChildItem -Recurse -File)
 if ($Own.Count -lt 3) { throw "the files to check for build paths were not found" }

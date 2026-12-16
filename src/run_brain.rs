@@ -34,7 +34,9 @@ pub fn run(python: Option<PathBuf>) -> i32 {
     }
 }
 
-fn start(python: Option<PathBuf>) -> Result<BrainProcess, String> {
+/// Start a brain: the given Python, or the first one found (see
+/// `python_candidates`).
+pub fn start(python: Option<PathBuf>) -> Result<BrainProcess, String> {
     let python = match python {
         Some(path) => path,
         None => find_python(&python_candidates(), |p| p.is_file()).ok_or_else(no_python_message)?,

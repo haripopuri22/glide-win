@@ -8,6 +8,7 @@
 pub mod brain;
 pub mod cli;
 pub mod run_brain;
+pub mod tray;
 
 pub const APP_NAME: &str = "glide";
 

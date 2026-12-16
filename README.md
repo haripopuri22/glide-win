@@ -20,7 +20,11 @@ Mac has. glide-win builds that app on top of Freefall instead of forking it:
 
 ## Status
 
-Early. `glide brain` starts Freefall's brain on a free loopback port and
+Early. `glide-tray.exe` puts glide in the tray: it starts the bundled brain,
+shows how it is doing in the icon's tooltip and menu, and stops it on Quit
+(right-click the icon). Only one runs at a time.
+
+`glide brain` starts Freefall's brain on a free loopback port and
 keeps it running until Ctrl+C; the brain ends with glide however glide ends.
 It uses the brain bundled next to glide, or the one Freefall's own Windows
 installer puts in Program Files, or the Python you pass:
@@ -41,7 +45,10 @@ Esc twice stops everything.
 1. [x] Project, CI on `windows-latest`, `glide` command
 2. [x] Start and stop Freefall's brain from glide
 3. [x] Bundle the brain (embedded Python) with glide
-4. [ ] Tray app: a popover to type a task
+4. [ ] Tray app
+   - [x] Tray icon that starts and stops the brain
+   - [ ] Popover to type a task
+   - [ ] Mode and target app
 5. [ ] Hold-to-talk voice
 6. [ ] Companion overlay and the Drive mode consent screen
 7. [ ] MSI installer and first release
