@@ -40,7 +40,7 @@ Esc twice stops everything.
 
 1. [x] Project, CI on `windows-latest`, `glide` command
 2. [x] Start and stop Freefall's brain from glide
-3. [ ] Bundle the brain (embedded Python) with glide
+3. [x] Bundle the brain (embedded Python) with glide
 4. [ ] Tray app: a popover to type a task
 5. [ ] Hold-to-talk voice
 6. [ ] Companion overlay and the Drive mode consent screen
@@ -57,6 +57,13 @@ Rust 1.85 or later, on Windows (the MSVC toolchain):
 ```powershell
 cargo test
 cargo build --release   # target\release\glide.exe
+```
+
+To build glide with Freefall's brain next to it (PowerShell 7 and a Python
+3.13 to run pip; CI does this on every pull request):
+
+```powershell
+pwsh packaging\bundle-brain.ps1 -HostPython py -HostPythonArgs -3.13   # packaging\out\glide-windows-x64.zip
 ```
 
 If build scripts fail with `LNK1104`, the checkout path is too long; clone to
