@@ -34,7 +34,9 @@ pub fn run(python: Option<PathBuf>) -> i32 {
     }
 }
 
-fn start(python: Option<PathBuf>) -> Result<BrainProcess, String> {
+/// Start a brain: the given Python, or the first one found (see
+/// `python_candidates`).
+pub fn start(python: Option<PathBuf>) -> Result<BrainProcess, String> {
     let python = match python {
         Some(path) => path,
         None => find_python(&python_candidates(), |p| p.is_file()).ok_or_else(no_python_message)?,
@@ -79,7 +81,7 @@ fn no_python_message() -> String {
 }
 
 /// `%LOCALAPPDATA%\glide\logs\brain.log`, or the temp folder without one.
-fn log_file() -> PathBuf {
+pub fn log_file() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);

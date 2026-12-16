@@ -16,6 +16,10 @@ path = "src/lib.rs"
 name = "glide"
 path = "src/main.rs"
 
+[[bin]]
+name = "glide-tray"
+path = "src/bin/glide-tray.rs"
+
 # Freefall's client crates, pinned to one upstream commit. Move the pin on
 # purpose, after the brain at that commit has been checked with this app.
 [dependencies.freefall-windows]
@@ -31,7 +35,10 @@ features = [
     "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
     "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
 ]
 
 [profile.release]
