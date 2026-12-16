@@ -1,6 +1,6 @@
-//! A spoken task on this computer: the real screen, accessibility and input
-//! backends of Freefall's Windows client, with the same disclosure, Private
-//! mode and Esc-twice stop as a typed task.
+//! A task on this computer: the real screen, accessibility and input
+//! backends of Freefall's Windows client, with its disclosure, Private mode
+//! and Esc-twice stop, for typed and spoken tasks alike.
 
 use std::time::Duration;
 
@@ -11,13 +11,13 @@ use freefall_client_core::transport::WsTransport;
 use freefall_client_core::{Client, ClientConfig};
 use freefall_windows::{CLIENT_NAME, disclosure, win};
 
-use super::spoken::{Shared, run_spoken_task};
+use super::task::{Ask, Shared, run_task};
 
 const CONNECT: Duration = Duration::from_secs(5);
 
-/// Run what `pcm` says as one task, with the client's own options
-/// (`--brain`, `--mode`, `--private`, `--seconds`).
-pub fn run(a: &Args, pcm: &[u8], output: impl FnMut(String)) -> Result<(), String> {
+/// Run `ask` as one task, with the client's own options (`--brain`,
+/// `--mode`, `--private`, `--seconds`).
+pub fn run(a: &Args, ask: Ask, output: impl FnMut(String)) -> Result<(), String> {
     eprintln!("{}", disclosure(a));
     win::init()?;
     let target = a.private.as_deref().map(win::find_target).transpose()?;
@@ -51,11 +51,11 @@ pub fn run(a: &Args, pcm: &[u8], output: impl FnMut(String)) -> Result<(), Strin
     ));
     client.capture_once()?;
     let budget = Duration::from_secs(a.seconds);
-    run_spoken_task(
+    run_task(
         &mut client,
         &mut connection,
         &created.session,
-        pcm,
+        ask,
         budget,
         output,
     )

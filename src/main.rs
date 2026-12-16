@@ -10,7 +10,7 @@ fn main() {
         Ok(Request::Brain { python, model }) => glide::run_brain::run(python, model),
         Ok(Request::Mic { seconds, out }) => glide::mic_test::run(seconds, out),
         Ok(Request::Talk { speech, client }) => glide::run_talk::run(&speech, &client),
-        Ok(Request::Client) => freefall_windows::main(),
+        Ok(Request::Client) => glide::run_typed::run(&args),
         Err(usage) => {
             eprintln!("{usage}");
             2

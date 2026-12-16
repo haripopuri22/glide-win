@@ -58,7 +58,8 @@ fn record(seconds: u64) -> Result<Recording, String> {
 
 #[cfg(windows)]
 fn send(options: &freefall_client_core::runner::Args, recording: &Recording) -> Result<(), String> {
-    crate::voice::talk::run(options, recording.pcm(), |line| println!("{line}"))
+    let ask = crate::session::Ask::Speech(recording.pcm());
+    crate::session::desktop::run(options, ask, |line| println!("{line}"))
 }
 
 #[cfg(not(windows))]
