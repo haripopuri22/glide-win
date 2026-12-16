@@ -55,13 +55,8 @@ pub struct CaseResult {
 /// cough and by a fan.
 pub fn load_cases(fixtures: &Path) -> Result<Vec<Case>, String> {
     let bench_dir = fixtures.join("voice-bench");
-    let mut names: Vec<String> = std::fs::read_dir(&bench_dir)
-        .map_err(|e| format!("{}: {e}", bench_dir.display()))?
-        .filter_map(|entry| entry.ok()?.path().file_stem()?.to_str().map(String::from))
-        .collect();
-    names.sort();
     let mut cases = Vec::new();
-    for name in &names {
+    for name in &wav_names(&bench_dir)? {
         let recording = read_wav(&bench_dir.join(format!("{name}.wav")))?;
         cases.push(Case::spoken(name, recording, Tail::Room));
     }
@@ -70,6 +65,25 @@ pub fn load_cases(fixtures: &Path) -> Result<Vec<Case>, String> {
     cases.push(Case::followed_by(&scroll, &cough, "scroll+cough")?);
     cases.push(Case::spoken("scroll+fan", scroll, Tail::Fan));
     Ok(cases)
+}
+
+/// Names (without `.wav`) of the WAV files in `dir`, sorted; anything else
+/// there, such as a README or Thumbs.db, is not a recording.
+fn wav_names(dir: &Path) -> Result<Vec<String>, String> {
+    let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut names: Vec<String> = entries
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|path| path.is_file() && is_wav(path))
+        .filter_map(|path| path.file_stem()?.to_str().map(String::from))
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
+fn is_wav(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
 }
 
 fn read_wav(path: &Path) -> Result<wav::Wav, String> {
@@ -280,6 +294,18 @@ mod tests {
             ],
         };
         assert_eq!(table_row(&result), "| x | 550 / 595 | 1/4 | 1/4 |");
+    }
+
+    #[test]
+    fn only_wav_files_are_recordings() {
+        let dir = std::env::temp_dir().join(format!("glide-wav-names-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("folder.wav")).unwrap();
+        for file in ["b.wav", "a.WAV", "README.md", "Thumbs.db"] {
+            std::fs::write(dir.join(file), b"").unwrap();
+        }
+        let names = wav_names(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(names.unwrap(), vec!["a", "b"]);
     }
 
     #[test]

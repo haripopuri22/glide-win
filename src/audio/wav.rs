@@ -28,6 +28,8 @@ impl fmt::Display for WavError {
 impl std::error::Error for WavError {}
 
 const PCM_FORMAT: u16 = 1;
+/// The lowest rate speech is recorded at (telephone audio).
+const MIN_SAMPLE_RATE: u32 = 8_000;
 
 pub fn parse(bytes: &[u8]) -> Result<Wav, WavError> {
     if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
@@ -66,6 +68,11 @@ fn parse_format(body: &[u8]) -> Result<u32, WavError> {
     if format != PCM_FORMAT || channels != 1 || bits != 16 {
         return Err(WavError::Unsupported(format!(
             "format {format}, {channels} channel(s), {bits} bits; want PCM, mono, 16 bits"
+        )));
+    }
+    if sample_rate < MIN_SAMPLE_RATE {
+        return Err(WavError::Unsupported(format!(
+            "sample rate {sample_rate} Hz; want at least {MIN_SAMPLE_RATE}"
         )));
     }
     Ok(sample_rate)
@@ -130,6 +137,13 @@ mod tests {
             parse(&wav_bytes(1, 8, &[0])),
             Err(WavError::Unsupported(_))
         ));
+    }
+
+    #[test]
+    fn refuses_a_sample_rate_too_low_for_speech() {
+        let mut bytes = wav_bytes(1, 16, &[0]);
+        bytes[24..28].copy_from_slice(&0u32.to_le_bytes());
+        assert!(matches!(parse(&bytes), Err(WavError::Unsupported(_))));
     }
 
     #[test]
