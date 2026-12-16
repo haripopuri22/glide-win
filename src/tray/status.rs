@@ -32,6 +32,12 @@ impl BrainStatus {
     }
 }
 
+/// What a message box says when the brain fails: the whole reason, which
+/// the tooltip and menu cut to one line, and where the log is.
+pub fn failure_message(reason: &str, log_file: &std::path::Path) -> String {
+    format!("{reason}\n\nThe brain's log: {}", log_file.display())
+}
+
 fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or("")
 }
@@ -80,6 +86,16 @@ mod tests {
             failed.menu_line(),
             "Brain failed: no brain found. Looked for:"
         );
+    }
+
+    #[test]
+    fn the_failure_message_keeps_every_line_and_names_the_log() {
+        let message = failure_message(
+            "the brain stopped while starting (exit code: 1):\nModuleNotFoundError: freefall",
+            std::path::Path::new(r"C:\logs\brain.log"),
+        );
+        assert!(message.contains("ModuleNotFoundError: freefall"));
+        assert!(message.ends_with(r"The brain's log: C:\logs\brain.log"));
     }
 
     #[test]

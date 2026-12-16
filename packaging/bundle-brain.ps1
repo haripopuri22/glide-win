@@ -199,10 +199,11 @@ Copy-Item -LiteralPath (Join-Path $Root "NOTICE") -Destination (Join-Path $Stage
 
 # Nothing we built may name this machine's folders.
 $Needles = @($Root, $Freefall, $Stage, $CargoHome) | ForEach-Object { $_; $_.Replace('\', '/') } | Select-Object -Unique
-$Own = @(Get-Item -LiteralPath $Glide, $GlideTray) +
-  @(Get-ChildItem -LiteralPath $SitePackages -Directory | Where-Object { $_.Name -eq "freefall" -or $_.Name -like "freefall-*.dist-info" } |
-    Get-ChildItem -Recurse -File)
-if ($Own.Count -lt 3) { throw "the files to check for build paths were not found" }
+$BrainFiles = @(Get-ChildItem -LiteralPath $SitePackages -Directory |
+  Where-Object { $_.Name -eq "freefall" -or $_.Name -like "freefall-*.dist-info" } | Get-ChildItem -Recurse -File)
+# The brain is dozens of modules plus its dist-info: a handful means the layout changed.
+if ($BrainFiles.Count -lt 10) { throw "only $($BrainFiles.Count) brain files found to check for build paths" }
+$Own = @(Get-Item -LiteralPath $Glide, $GlideTray) + $BrainFiles
 $Hits = @($Own | Select-String -SimpleMatch -Pattern $Needles -List)
 if ($Hits) {
   $Hits | ForEach-Object { Write-Host "build path in: $($_.Path)" }

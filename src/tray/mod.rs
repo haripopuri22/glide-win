@@ -7,4 +7,4 @@ mod status;
 
 #[cfg(windows)]
 pub use shell::run;
-pub use status::BrainStatus;
+pub use status::{BrainStatus, failure_message};

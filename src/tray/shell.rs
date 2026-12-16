@@ -1,9 +1,15 @@
 //! The Win32 side of the tray: a hidden window that owns the notification
 //! icon and its menu. The brain starts on a worker thread, so the icon is
 //! there at once; the worker posts a message when the brain is ready or
-//! failed.
+//! failed. A timer then watches the brain, and adds the icon if the taskbar
+//! was not there yet.
+//!
+//! The tray's state is only borrowed to read or change it, never while a
+//! Windows call runs: a call to the shell can dispatch messages to this
+//! window, which read the state again.
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 
@@ -13,20 +19,21 @@ use windows::Win32::Foundation::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
-    Shell_NotifyIconW,
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFY_ICON_MESSAGE,
+    NOTIFYICONDATAW, Shell_NotifyIconW, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     DispatchMessageW, GetCursorPos, GetMessageW, IDI_APPLICATION, LoadIconW, MB_ICONERROR,
     MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, MessageBoxW, PostMessageW, PostQuitMessage,
-    RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU,
-    WM_DESTROY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
+    RegisterClassW, RegisterWindowMessageW, SW_SHOWNORMAL, SetForegroundWindow, SetTimer,
+    TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage,
+    WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP,
+    WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
-use super::status::BrainStatus;
+use super::status::{BrainStatus, failure_message};
 use crate::brain::BrainProcess;
 use crate::run_brain;
 
@@ -35,11 +42,15 @@ const WM_TRAY: u32 = WM_APP + 1;
 /// The brain worker has a result.
 const WM_BRAIN: u32 = WM_APP + 2;
 const ICON_ID: u32 = 1;
-const MENU_QUIT: usize = 1;
+const WATCH_TIMER: usize = 1;
+const WATCH_EVERY_MS: u32 = 2_000;
+const MENU_OPEN_LOG: usize = 1;
+const MENU_QUIT: usize = 2;
 
 struct Tray {
     window: HWND,
     status: BrainStatus,
+    icon_shown: bool,
     /// Held so the brain runs as long as the tray; dropping it stops the brain.
     brain: Option<BrainProcess>,
     brain_result: Receiver<Result<BrainProcess, String>>,
@@ -51,6 +62,11 @@ thread_local! {
     static TRAY: RefCell<Option<Tray>> = const { RefCell::new(None) };
 }
 
+/// Read or change the tray's state. `change` must not call Windows.
+fn with_tray<R>(change: impl FnOnce(&mut Tray) -> R) -> Option<R> {
+    TRAY.with_borrow_mut(|tray| tray.as_mut().map(change))
+}
+
 /// Run the tray until Quit. Returns the process exit code.
 pub fn run() -> i32 {
     let Some(_only_instance) = claim_single_instance() else {
@@ -60,7 +76,8 @@ pub fn run() -> i32 {
     match open() {
         Ok(()) => {
             pump_messages();
-            close();
+            // Dropping the state stops the brain.
+            TRAY.with_borrow_mut(Option::take);
             0
         }
         Err(message) => {
@@ -84,26 +101,23 @@ fn open() -> Result<(), String> {
     let window = create_window()?;
     // SAFETY: a constant, NUL-terminated name.
     let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
-    let status = BrainStatus::Starting;
-    notify_icon(window, NIM_ADD, &status)?;
     let brain_result = start_brain_in_background(window);
     TRAY.with_borrow_mut(|tray| {
         *tray = Some(Tray {
             window,
-            status,
+            status: BrainStatus::Starting,
+            icon_shown: false,
             brain: None,
             brain_result,
             taskbar_created,
         })
     });
+    // At sign-in the taskbar may not be there yet: the timer and
+    // TaskbarCreated add the icon then.
+    show_icon_if_missing();
+    // SAFETY: a timer on our own window; WM_TIMER arrives on this thread.
+    unsafe { SetTimer(Some(window), WATCH_TIMER, WATCH_EVERY_MS, None) };
     Ok(())
-}
-
-fn close() {
-    if let Some(tray) = TRAY.with_borrow_mut(Option::take) {
-        let _ = notify_icon(tray.window, NIM_DELETE, &tray.status);
-        // `tray.brain` drops here, which stops the brain.
-    }
 }
 
 fn start_brain_in_background(window: HWND) -> Receiver<Result<BrainProcess, String>> {
@@ -135,7 +149,7 @@ fn create_window() -> Result<HWND, String> {
         if RegisterClassW(&class_info) == 0 {
             return Err("cannot register the tray window class".into());
         }
-        // Never shown: it only receives the icon's and the worker's messages.
+        // Never shown: it only receives the icon's, the timer's and the worker's messages.
         CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             class,
@@ -154,11 +168,8 @@ fn create_window() -> Result<HWND, String> {
     }
 }
 
-fn notify_icon(
-    window: HWND,
-    action: windows::Win32::UI::Shell::NOTIFY_ICON_MESSAGE,
-    status: &BrainStatus,
-) -> Result<(), String> {
+/// Tell the shell about the icon. False when the shell did not take it.
+fn notify_icon(window: HWND, action: NOTIFY_ICON_MESSAGE, status: &BrainStatus) -> bool {
     let mut data = NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: window,
@@ -166,17 +177,13 @@ fn notify_icon(
         uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
         uCallbackMessage: WM_TRAY,
         // SAFETY: a stock system icon.
-        hIcon: unsafe { LoadIconW(None, IDI_APPLICATION) }.map_err(|e| e.to_string())?,
+        hIcon: unsafe { LoadIconW(None, IDI_APPLICATION) }.unwrap_or_default(),
         ..Default::default()
     };
     let tip: Vec<u16> = status.tooltip().encode_utf16().collect();
     data.szTip[..tip.len()].copy_from_slice(&tip);
     // SAFETY: `data` is a filled NOTIFYICONDATAW of the size it states.
-    if unsafe { Shell_NotifyIconW(action, &data) }.as_bool() {
-        Ok(())
-    } else {
-        Err("Windows did not accept the tray icon".into())
-    }
+    unsafe { Shell_NotifyIconW(action, &data) }.as_bool()
 }
 
 fn pump_messages() {
@@ -208,13 +215,20 @@ extern "system" fn window_procedure(
             take_brain_result();
             LRESULT(0)
         }
+        WM_TIMER if wparam.0 == WATCH_TIMER => {
+            watch_brain();
+            show_icon_if_missing();
+            LRESULT(0)
+        }
         WM_DESTROY => {
+            remove_icon();
             // SAFETY: ends this thread's message loop.
             unsafe { PostQuitMessage(0) };
             LRESULT(0)
         }
         _ if is_taskbar_created(message) => {
-            restore_icon();
+            with_tray(|tray| tray.icon_shown = false);
+            show_icon_if_missing();
             LRESULT(0)
         }
         // SAFETY: every other message gets Windows' default handling.
@@ -223,51 +237,83 @@ extern "system" fn window_procedure(
 }
 
 fn take_brain_result() {
-    TRAY.with_borrow_mut(|tray| {
-        let Some(tray) = tray else { return };
-        let Ok(result) = tray.brain_result.try_recv() else {
-            return;
-        };
-        tray.status = match result {
-            Ok(brain) => {
-                let url = brain.endpoint().session_url();
-                tray.brain = Some(brain);
-                BrainStatus::Ready { url }
-            }
-            Err(reason) => BrainStatus::Failed { reason },
-        };
-        let _ = notify_icon(tray.window, NIM_MODIFY, &tray.status);
-    });
+    let Some(Ok(result)) = with_tray(|tray| tray.brain_result.try_recv()) else {
+        return;
+    };
+    let status = match result {
+        Ok(brain) => {
+            let status = BrainStatus::Ready {
+                url: brain.endpoint().session_url(),
+            };
+            with_tray(|tray| tray.brain = Some(brain));
+            status
+        }
+        Err(reason) => BrainStatus::Failed { reason },
+    };
+    set_status(status);
+}
+
+/// A brain that was ready and has stopped is a failure the user should see.
+fn watch_brain() {
+    let ended = with_tray(|tray| {
+        let status = tray.brain.as_mut()?.exit_status()?;
+        tray.brain = None;
+        Some(status)
+    })
+    .flatten();
+    if let Some(status) = ended {
+        set_status(BrainStatus::Failed {
+            reason: format!("the brain stopped ({status})"),
+        });
+    }
+}
+
+fn set_status(status: BrainStatus) {
+    let Some(window) = with_tray(|tray| {
+        tray.status = status.clone();
+        tray.window
+    }) else {
+        return;
+    };
+    notify_icon(window, NIM_MODIFY, &status);
+    if let BrainStatus::Failed { reason } = &status {
+        show_error(&failure_message(reason, &run_brain::log_file()));
+    }
+}
+
+fn show_icon_if_missing() {
+    let missing = with_tray(|tray| (!tray.icon_shown).then(|| (tray.window, tray.status.clone())));
+    let Some((window, status)) = missing.flatten() else {
+        return;
+    };
+    if notify_icon(window, NIM_ADD, &status) {
+        with_tray(|tray| tray.icon_shown = true);
+    }
+}
+
+fn remove_icon() {
+    if let Some((window, status)) = with_tray(|tray| (tray.window, tray.status.clone())) {
+        notify_icon(window, NIM_DELETE, &status);
+        with_tray(|tray| tray.icon_shown = false);
+    }
 }
 
 fn is_taskbar_created(message: u32) -> bool {
-    TRAY.with_borrow(|tray| {
-        tray.as_ref()
-            .is_some_and(|t| t.taskbar_created != 0 && t.taskbar_created == message)
-    })
-}
-
-fn restore_icon() {
-    TRAY.with_borrow(|tray| {
-        if let Some(tray) = tray {
-            let _ = notify_icon(tray.window, NIM_ADD, &tray.status);
-        }
-    });
+    with_tray(|tray| tray.taskbar_created != 0 && tray.taskbar_created == message).unwrap_or(false)
 }
 
 fn show_menu(window: HWND) {
-    let status_line = TRAY.with_borrow(|tray| {
-        tray.as_ref()
-            .map(|t| t.status.menu_line())
-            .unwrap_or_default()
-    });
+    let Some(status_line) = with_tray(|tray| tray.status.menu_line()) else {
+        return;
+    };
     // SAFETY: the menu is created, shown and destroyed here; the strings
     // outlive the calls that read them.
-    unsafe {
+    let chosen = unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
         let status_text = HSTRING::from(status_line);
         let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(status_text.as_ptr()));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN_LOG, w!("Open the brain's log"));
         let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("Quit glide"));
         let mut cursor = POINT::default();
         let _ = GetCursorPos(&mut cursor);
@@ -284,10 +330,23 @@ fn show_menu(window: HWND) {
         );
         let _ = PostMessageW(Some(window), WM_NULL, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(menu);
-        if chosen.0 as usize == MENU_QUIT {
+        chosen.0 as usize
+    };
+    match chosen {
+        MENU_OPEN_LOG => open_file(run_brain::log_file()),
+        // SAFETY: our own window, on its own thread.
+        MENU_QUIT => unsafe {
             let _ = DestroyWindow(window);
-        }
+        },
+        _ => {}
     }
+}
+
+/// Open a file with the app Windows uses for its type (Notepad for a log).
+fn open_file(path: PathBuf) {
+    let file = HSTRING::from(path.as_os_str());
+    // SAFETY: valid strings for the duration of the call.
+    unsafe { ShellExecuteW(None, w!("open"), &file, None, None, SW_SHOWNORMAL) };
 }
 
 fn show_error(message: &str) {

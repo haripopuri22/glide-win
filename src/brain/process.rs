@@ -90,6 +90,11 @@ impl BrainProcess {
         self.child.wait()
     }
 
+    /// How the brain ended, if it has; None while it runs.
+    pub fn exit_status(&mut self) -> Option<ExitStatus> {
+        self.child.try_wait().ok().flatten()
+    }
+
     fn wait_until_listening(
         &mut self,
         log_file: &Path,
@@ -270,6 +275,17 @@ mod tests {
             .err()
             .unwrap();
         assert!(matches!(error, StartError::TimedOut(_)), "{error}");
+    }
+
+    #[test]
+    fn a_running_brain_has_no_exit_status_until_it_ends() {
+        let port = free_loopback_port().unwrap();
+        let mut brain =
+            BrainProcess::start(&listening_brain(port, "ends"), Duration::from_secs(20)).unwrap();
+        assert_eq!(brain.exit_status(), None);
+        brain.child.kill().unwrap();
+        brain.child.wait().unwrap();
+        assert!(brain.exit_status().is_some());
     }
 
     #[test]

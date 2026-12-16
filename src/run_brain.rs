@@ -81,7 +81,7 @@ fn no_python_message() -> String {
 }
 
 /// `%LOCALAPPDATA%\glide\logs\brain.log`, or the temp folder without one.
-fn log_file() -> PathBuf {
+pub fn log_file() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
