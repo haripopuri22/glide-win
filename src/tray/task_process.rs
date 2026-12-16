@@ -69,7 +69,9 @@ impl Drop for TaskProcess {
 /// Wait for the child without holding the lock, so `stop` is never blocked.
 fn exit_code(child: &Mutex<Child>) -> Option<i32> {
     loop {
-        match child.lock().ok()?.try_wait() {
+        // The guard is a temporary of this statement: unlocked before the sleep.
+        let polled = child.lock().ok()?.try_wait();
+        match polled {
             Ok(Some(status)) => return status.code(),
             Ok(None) => thread::sleep(Duration::from_millis(50)),
             Err(_) => return None,
@@ -85,8 +87,19 @@ fn forward_lines(
 }
 
 fn send_lines(pipe: impl Read, events: &impl Fn(TaskEvent)) {
-    for line in BufReader::new(pipe).lines().map_while(Result::ok) {
-        events(TaskEvent::Line(line));
+    // Bytes, not `lines()`: a line in another code page must not stop the
+    // reading, or the child blocks on a full pipe.
+    let mut reader = BufReader::new(pipe);
+    let mut line = Vec::new();
+    while reader
+        .read_until(b'\n', &mut line)
+        .is_ok_and(|read| read > 0)
+    {
+        let text = String::from_utf8_lossy(&line);
+        events(TaskEvent::Line(
+            text.trim_end_matches(['\r', '\n']).to_string(),
+        ));
+        line.clear();
     }
 }
 
@@ -147,6 +160,17 @@ mod tests {
         assert!(printed.contains(&"planned 1"), "{events:?}");
         assert!(printed.contains(&"warning"), "{events:?}");
         assert_eq!(events.last(), Some(&TaskEvent::Finished(Some(2))));
+    }
+
+    #[test]
+    fn a_line_that_is_not_utf8_does_not_stop_the_reading() {
+        let lines = std::sync::Mutex::new(Vec::new());
+        send_lines(&b"caf\xe9\r\nnext\n"[..], &|event| {
+            if let TaskEvent::Line(line) = event {
+                lines.lock().unwrap().push(line);
+            }
+        });
+        assert_eq!(*lines.lock().unwrap(), ["caf\u{fffd}", "next"]);
     }
 
     #[test]

@@ -17,7 +17,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
     BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CreateWindowExW, DefWindowProcW, ES_AUTOHSCROLL,
     ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, GetWindowTextLengthW, GetWindowTextW, HMENU,
-    IDCANCEL, IsDialogMessageW, MSG, PostMessageW, RegisterClassW, SPI_GETWORKAREA, SW_HIDE,
+    IDCANCEL, IDOK, IsDialogMessageW, MSG, PostMessageW, RegisterClassW, SPI_GETWORKAREA, SW_HIDE,
     SW_SHOW, SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW,
     SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW,
     WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_SETFONT, WNDCLASSW, WS_BORDER,
@@ -265,6 +265,8 @@ extern "system" fn window_procedure(
             match (wparam.0 & 0xFFFF) as i32 {
                 ID_RUN => run_task(),
                 ID_STOP => stop_task(),
+                // Enter in the task box arrives as IDOK.
+                id if id == IDOK.0 => run_task(),
                 id if id == IDCANCEL.0 => hide(window),
                 _ => {}
             }
@@ -390,11 +392,12 @@ fn show_output(line: &str) {
     // SAFETY: our own edit control; select the end and scroll to it.
     unsafe {
         let _ = SetWindowTextW(output_box, &text);
+        let end = GetWindowTextLengthW(output_box).max(0) as usize;
         SendMessageW(
             output_box,
             EM_SETSEL,
-            Some(WPARAM(usize::MAX)),
-            Some(LPARAM(-1)),
+            Some(WPARAM(end)),
+            Some(LPARAM(end as isize)),
         );
         SendMessageW(output_box, EM_SCROLLCARET, None, None);
     }
