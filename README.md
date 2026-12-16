@@ -63,7 +63,7 @@ To build glide with Freefall's brain next to it (PowerShell 7 and a Python
 3.13 to run pip; CI does this on every pull request):
 
 ```powershell
-pwsh packaging\bundle-brain.ps1 -HostPython "py -3.13"   # packaging\out\glide-windows-x64.zip
+pwsh packaging\bundle-brain.ps1 -HostPython py -HostPythonArgs -3.13   # packaging\out\glide-windows-x64.zip
 ```
 
 If build scripts fail with `LNK1104`, the checkout path is too long; clone to

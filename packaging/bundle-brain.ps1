@@ -22,14 +22,16 @@
   It builds files. It does not sign, upload or publish anything.
 
 .EXAMPLE
-  pwsh packaging\bundle-brain.ps1 -HostPython "py -3.13"
+  pwsh packaging\bundle-brain.ps1 -HostPython py -HostPythonArgs -3.13
 #>
 param(
   # Bump both together: the SHA-256 python.org lists for python-<version>-embed-amd64.zip.
   [ValidatePattern('^3\.\d+\.\d+$')] [string] $PythonVersion = "3.13.17",
   [ValidatePattern('^[0-9a-fA-F]{64}$')] [string] $PythonSha256 = "9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38",
   # A full Python of the same major.minor that runs pip (CI: actions/setup-python).
-  [string] $HostPython = "python"
+  [string] $HostPython = "python",
+  # Arguments that pick the version, for the py launcher: -HostPythonArgs -3.13
+  [string[]] $HostPythonArgs = @()
 )
 
 $ErrorActionPreference = "Stop"
@@ -50,9 +52,7 @@ function Get-FullDir([string] $Path) {
   [IO.Path]::GetFullPath($Path).Replace('/', '\').TrimEnd('\')
 }
 
-# The host Python may be a command with arguments ("py -3.13").
-$HostCommand = @($HostPython -split ' ' | Where-Object { $_ })
-function Invoke-HostPython { & $HostCommand[0] @($HostCommand | Select-Object -Skip 1) @args }
+function Invoke-HostPython { & $HostPython @HostPythonArgs @args }
 
 if (Test-Path -LiteralPath $Stage) { Remove-Item -LiteralPath $Stage -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $Stage | Out-Null
@@ -70,13 +70,14 @@ if ($Head -ne $Rev) { throw "checked out $Head, expected $Rev" }
 
 Write-Host "2/5 glide.exe (release)"
 $CargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".cargo" }
-$PreviousRustFlags = $env:RUSTFLAGS
+$PreviousRustFlags = $env:CARGO_ENCODED_RUSTFLAGS
 try {
   # Panic locations name the checkout and the cargo registry (the user name).
-  $env:RUSTFLAGS = "--remap-path-prefix=$Root=glide --remap-path-prefix=$CargoHome=cargo"
+  # Encoded flags are split on 0x1F only, so paths with spaces stay whole.
+  $env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$Root=glide", "--remap-path-prefix=$CargoHome=cargo") -join [char]0x1F
   Invoke-Checked "cargo build" { cargo build --locked --release --manifest-path (Join-Path $Root "Cargo.toml") --bin glide }
 } finally {
-  $env:RUSTFLAGS = $PreviousRustFlags
+  $env:CARGO_ENCODED_RUSTFLAGS = $PreviousRustFlags
 }
 $TargetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $Root "target" }
 $Glide = Join-Path $Stage "glide.exe"
