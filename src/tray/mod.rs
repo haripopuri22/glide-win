@@ -6,6 +6,8 @@ mod popover;
 #[cfg(windows)]
 mod shell;
 mod status;
+#[cfg(windows)]
+mod talk_key;
 pub mod task;
 pub mod task_process;
 

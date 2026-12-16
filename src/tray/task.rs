@@ -1,6 +1,7 @@
-//! A task typed in the popover, and the output it prints.
+//! A task from the popover, typed or spoken, and the output it prints.
 
 use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
 
 /// How far glide may go. Drive (acting on the whole screen) needs a consent
 /// step that glide does not have yet.
@@ -49,11 +50,18 @@ impl TaskMode {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TaskRequest {
     brain_url: String,
-    text: String,
+    input: TaskInput,
     mode: TaskMode,
     /// The program name of the only app glide sees (and, in Background,
     /// acts in), e.g. `notepad`; None shares the full screen.
     app: Option<String>,
+}
+
+/// What the user asked: typed text, or a recording for the brain to hear.
+#[derive(Debug, Clone, PartialEq)]
+enum TaskInput {
+    Text(String),
+    Speech(PathBuf),
 }
 
 pub const EMPTY_TASK: &str = "Type a task first.";
@@ -70,30 +78,57 @@ impl TaskRequest {
         if text.is_empty() {
             return Err(EMPTY_TASK);
         }
+        Self::with_input(brain_url, TaskInput::Text(text.to_string()), mode, app)
+    }
+
+    /// A push to talk saved as a WAV file in the brain's format.
+    pub fn spoken(
+        brain_url: &str,
+        wav: &Path,
+        mode: TaskMode,
+        app: &str,
+    ) -> Result<Self, &'static str> {
+        Self::with_input(brain_url, TaskInput::Speech(wav.to_path_buf()), mode, app)
+    }
+
+    fn with_input(
+        brain_url: &str,
+        input: TaskInput,
+        mode: TaskMode,
+        app: &str,
+    ) -> Result<Self, &'static str> {
         let app = app.trim();
         if app.is_empty() && mode == TaskMode::Background {
             return Err(NEEDS_APP);
         }
         Ok(Self {
             brain_url: brain_url.to_string(),
-            text: text.to_string(),
+            input,
             mode,
             app: (!app.is_empty()).then(|| app.to_string()),
         })
     }
 
+    /// How the task reads in the output: what was typed, or that it was spoken.
+    pub fn echo(&self) -> String {
+        match &self.input {
+            TaskInput::Text(text) => format!("> {text}"),
+            TaskInput::Speech(_) => "> (spoken)".into(),
+        }
+    }
+
     /// The `glide` command line that runs it.
     pub fn arguments(&self) -> Vec<String> {
-        let mut arguments = [
-            "--brain",
-            &self.brain_url,
-            "--text",
-            &self.text,
-            "--mode",
-            self.mode.flag(),
-        ]
-        .map(String::from)
-        .to_vec();
+        let mut arguments: Vec<String> = match &self.input {
+            TaskInput::Text(text) => vec!["--text".into(), text.clone()],
+            TaskInput::Speech(wav) => vec![
+                "talk".into(),
+                "--wav".into(),
+                wav.to_string_lossy().into_owned(),
+            ],
+        };
+        arguments
+            .extend(["--brain", &self.brain_url, "--mode", self.mode.flag()].map(String::from));
         if let Some(app) = &self.app {
             arguments.extend(["--private".to_string(), app.clone()]);
         }
@@ -152,13 +187,39 @@ mod tests {
         assert_eq!(
             task.arguments(),
             [
-                "--brain",
-                "ws://127.0.0.1:5000/v1/session",
                 "--text",
                 "open notepad",
+                "--brain",
+                "ws://127.0.0.1:5000/v1/session",
                 "--mode",
                 "dry-run"
             ]
+        );
+        assert_eq!(task.echo(), "> open notepad");
+    }
+
+    #[test]
+    fn a_spoken_task_runs_glide_talk_with_the_recording() {
+        let wav = Path::new(r"C:\glide\voice\talk.wav");
+        let task = TaskRequest::spoken("ws://x", wav, TaskMode::Guide, "notepad").unwrap();
+        assert_eq!(
+            task.arguments(),
+            [
+                "talk",
+                "--wav",
+                r"C:\glide\voice\talk.wav",
+                "--brain",
+                "ws://x",
+                "--mode",
+                "guide",
+                "--private",
+                "notepad"
+            ]
+        );
+        assert_eq!(task.echo(), "> (spoken)");
+        assert_eq!(
+            TaskRequest::spoken("ws://x", wav, TaskMode::Background, ""),
+            Err(NEEDS_APP)
         );
     }
 

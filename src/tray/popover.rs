@@ -5,7 +5,7 @@
 //! while a Windows call runs.
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -19,7 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CBS_DROPDOWNLIST, CreateWindowExW, DefWindowProcW, ES_AUTOHSCROLL, ES_AUTOVSCROLL,
     ES_MULTILINE, ES_READONLY, GetWindowTextLengthW, GetWindowTextW, HMENU, IDCANCEL, IDOK,
     IsDialogMessageW, MSG, PostMessageW, RegisterClassW, SPI_GETWORKAREA, SW_HIDE, SW_SHOW,
-    SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW,
+    SW_SHOWNOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW,
     SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW,
     WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_SETFONT, WNDCLASSW, WS_BORDER,
     WS_CAPTION, WS_CHILD, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
@@ -43,6 +43,7 @@ const WIDTH: i32 = 460;
 const HEIGHT: i32 = 350;
 const MARGIN: i32 = 12;
 const OUTPUT_LINES: usize = 500;
+const BUSY: &str = "A task is still running: stop it first.";
 
 struct Popover {
     window: HWND,
@@ -58,6 +59,8 @@ struct Popover {
     events: Receiver<TaskEvent>,
     events_sender: Sender<TaskEvent>,
     output: OutputLog,
+    /// A push to talk being heard; deleted when its task ends.
+    speech: Option<PathBuf>,
 }
 
 thread_local! {
@@ -68,23 +71,75 @@ fn with_popover<R>(change: impl FnOnce(&mut Popover) -> R) -> Option<R> {
     POPOVER.with_borrow_mut(|popover| popover.as_mut().map(change))
 }
 
-/// Show the popover by the tray, creating it the first time.
+/// Show the popover by the tray, creating it the first time, ready to type.
 pub fn show(brain: &BrainStatus) {
-    if with_popover(|p| p.brain = brain.clone()).is_none() {
-        let Ok(popover) = create(brain.clone()) else {
-            return;
-        };
-        POPOVER.with_borrow_mut(|slot| *slot = Some(popover));
-    }
-    let Some((window, task_box)) = with_popover(|p| (p.window, p.task_box)) else {
+    let Some((window, task_box)) = open(brain) else {
         return;
     };
-    place_by_the_tray(window);
     // SAFETY: our own windows, on their own thread.
     unsafe {
         let _ = ShowWindow(window, SW_SHOW);
         let _ = SetForegroundWindow(window);
         let _ = SetFocus(Some(task_box));
+    }
+}
+
+/// Show the popover without taking the focus from the app in use: the
+/// user is talking about it.
+fn show_quietly(brain: &BrainStatus) -> bool {
+    let Some((window, _)) = open(brain) else {
+        return false;
+    };
+    // SAFETY: our own window.
+    let _ = unsafe { ShowWindow(window, SW_SHOWNOACTIVATE) };
+    true
+}
+
+/// The popover, created the first time, placed by the tray.
+fn open(brain: &BrainStatus) -> Option<(HWND, HWND)> {
+    if with_popover(|p| p.brain = brain.clone()).is_none() {
+        let popover = create(brain.clone()).ok()?;
+        POPOVER.with_borrow_mut(|slot| *slot = Some(popover));
+    }
+    let (window, task_box) = with_popover(|p| (p.window, p.task_box))?;
+    place_by_the_tray(window);
+    Some((window, task_box))
+}
+
+/// The talk keys are held: say so, without taking the focus. False when
+/// a task is still running, which the user is told instead.
+pub fn show_listening(brain: &BrainStatus, keys: &str) -> bool {
+    if !show_quietly(brain) {
+        return false;
+    }
+    if with_popover(|p| p.task.is_some()).unwrap_or(true) {
+        show_output(BUSY);
+        return false;
+    }
+    with_popover(|p| p.output.clear());
+    show_output(&format!("listening... release {keys} to send"));
+    true
+}
+
+/// A push to talk ended in nothing to send (a tap, a failed microphone).
+pub fn show_talk_ended(line: &str) {
+    if with_popover(|p| p.task.is_none()).unwrap_or(false) {
+        show_output(line);
+    }
+}
+
+/// Run a push to talk with the mode and app chosen in the popover. The
+/// recording is deleted once its task ends, or now if it cannot start.
+pub fn run_spoken(brain: &BrainStatus, wav: &Path, note: Option<&str>) {
+    show_quietly(brain);
+    let started = start_request(|url, mode, app| TaskRequest::spoken(url, wav, mode, app));
+    if started {
+        with_popover(|p| p.speech = Some(wav.to_path_buf()));
+        if let Some(note) = note {
+            show_output(note);
+        }
+    } else {
+        let _ = std::fs::remove_file(wav);
     }
 }
 
@@ -105,8 +160,13 @@ pub fn handles_dialog_key(message: &MSG) -> bool {
 
 /// Stop any running task and forget the popover.
 pub fn close() {
-    // Dropping a running task stops it.
-    POPOVER.with_borrow_mut(Option::take);
+    // Dropping a running task stops it; its recording goes too.
+    if let Some(Some(speech)) = POPOVER
+        .with_borrow_mut(Option::take)
+        .map(|p| p.speech.clone())
+    {
+        let _ = std::fs::remove_file(speech);
+    }
 }
 
 fn create(brain: BrainStatus) -> windows::core::Result<Popover> {
@@ -237,6 +297,7 @@ fn create(brain: BrainStatus) -> windows::core::Result<Popover> {
             events,
             events_sender,
             output: OutputLog::new(OUTPUT_LINES),
+            speech: None,
         })
     }
 }
@@ -340,37 +401,55 @@ fn hide(window: HWND) {
 }
 
 fn run_task() {
-    let Some((window, task_box, mode_box, app_box, brain, sender)) = with_popover(|p| {
+    let Some(task_box) = with_popover(|p| p.task_box) else {
+        return;
+    };
+    let text = window_text(task_box);
+    start_request(|url, mode, app| TaskRequest::new(url, &text, mode, app));
+}
+
+/// Start the task `request` builds from the brain's address and the chosen
+/// mode and app. One task at a time. True when it started.
+fn start_request(
+    request: impl FnOnce(&str, TaskMode, &str) -> Result<TaskRequest, &'static str>,
+) -> bool {
+    let Some((window, mode_box, app_box, brain, sender, busy)) = with_popover(|p| {
         (
             p.window,
-            p.task_box,
             p.mode_box,
             p.app_box,
             p.brain.clone(),
             p.events_sender.clone(),
+            p.task.is_some(),
         )
     }) else {
-        return;
+        return false;
     };
-    if with_popover(|p| p.task.is_some()).unwrap_or(false) {
-        return;
+    if busy {
+        show_output(BUSY);
+        return false;
     }
-    let text = window_text(task_box);
     let (mode, app) = (selected_mode(mode_box), window_text(app_box));
-    let started = match &brain {
-        BrainStatus::Ready { url } => TaskRequest::new(url, &text, mode, &app)
-            .map_err(str::to_string)
-            .and_then(|request| start_task(window, &request, sender)),
+    let request = match &brain {
+        BrainStatus::Ready { url } => request(url, mode, &app).map_err(str::to_string),
         other => Err(other.menu_line()),
     };
     with_popover(|p| p.output.clear());
+    let started = request.and_then(|request| {
+        let task = start_task(window, &request, sender)?;
+        Ok((task, request.echo()))
+    });
     match started {
-        Ok(task) => {
+        Ok((task, echo)) => {
             with_popover(|p| p.task = Some(task));
-            show_output(&format!("> {}", text.trim()));
+            show_output(&echo);
             set_running(true);
+            true
         }
-        Err(message) => show_output(&message),
+        Err(message) => {
+            show_output(&message);
+            false
+        }
     }
 }
 
@@ -435,7 +514,12 @@ fn take_task_events() {
         match event {
             TaskEvent::Line(line) => show_output(&line),
             TaskEvent::Finished(code) => {
-                with_popover(|p| p.task = None);
+                if let Some(Some(speech)) = with_popover(|p| {
+                    p.task = None;
+                    p.speech.take()
+                }) {
+                    let _ = std::fs::remove_file(speech);
+                }
                 show_output(&finished_line(code));
                 set_running(false);
             }
