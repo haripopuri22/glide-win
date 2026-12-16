@@ -12,39 +12,47 @@ use freefall_client_core::{Client, ClientConfig};
 use freefall_windows::{CLIENT_NAME, disclosure, win};
 
 use super::open_app;
+use super::options::TaskOptions;
 use super::owner::{OwnerProof, OwnerToken};
 use super::task::{Ask, Shared, run_task, stay_connected};
 use crate::brain::announced_owner;
 use crate::overlay::{Overlay, ShowingInput};
 
 const CONNECT: Duration = Duration::from_secs(5);
+const DRIVE_WARNING: &str = "Drive mode: glide moves your mouse and types on your keyboard. \
+     Keep your hands off them until it is done, or press Esc twice to stop it.";
 /// How often an app session sends a fresh frame, as a task does.
 const FRAME_EVERY: Duration = Duration::from_secs(1);
 
 /// Run `ask` as one task, with the client's own options (`--brain`,
-/// `--mode`, `--private`, `--seconds`).
-pub fn run(a: &Args, ask: Ask, mut output: impl FnMut(String)) -> Result<(), String> {
-    let (mut client, mut connection, session) = start(a, &mut output)?;
-    let budget = Duration::from_secs(a.seconds);
+/// `--mode`, `--private`, `--seconds`) and Drive consent.
+pub fn run(options: &TaskOptions, ask: Ask, mut output: impl FnMut(String)) -> Result<(), String> {
+    let (mut client, mut connection, session) =
+        start(&options.client, options.drive_consent, &mut output)?;
+    let budget = Duration::from_secs(options.client.seconds);
     run_task(&mut client, &mut connection, &session, ask, budget, output)
 }
 
 /// Stay the brain's app (`glide app`) until Esc twice or the brain closes,
 /// so other agents can work through it; `--seconds` does not apply.
 pub fn stay(a: &Args, mut output: impl FnMut(String)) -> Result<(), String> {
-    let (mut client, _connection, _session) = start(a, &mut output)?;
+    let (mut client, _connection, _session) = start(a, false, &mut output)?;
     stay_connected(&mut client, FRAME_EVERY, || true, output)
 }
 
 type Connection = Shared<OwnerProof<WsTransport>>;
 
 /// A started session with a first frame sent: the client, its connection,
-/// and the session id.
+/// and the session id. `drive_consent` is the user's explicit yes to Drive.
 fn start(
     a: &Args,
+    drive_consent: bool,
     output: &mut impl FnMut(String),
 ) -> Result<(Client<Connection>, Connection, String), String> {
     eprintln!("{}", disclosure(a));
+    if a.mode == Mode::Drive {
+        eprintln!("{DRIVE_WARNING}");
+    }
     win::init()?;
     let target = a
         .private
@@ -62,6 +70,7 @@ fn start(
     let monitor = win::monitor::Monitor::start()?;
     let mut config = ClientConfig::new(CLIENT_NAME);
     config.mode = a.mode;
+    config.drive_consent = drive_consent;
     if let (Some(name), Some(binding)) = (&a.private, target) {
         let displays = backends.capture.displays();
         let display = match displays.as_slice() {

@@ -2,11 +2,22 @@
 //! session (the same one spoken tasks use). A `--fake` run, or a connection
 //! check without `--text`, goes to Freefall's Windows client unchanged.
 
+use freefall_client_core::protocol::Mode;
 use freefall_client_core::runner::{self, Args};
 
+use crate::session::options::{self, TaskOptions};
+
 pub fn run(args: &[String]) -> i32 {
-    match runner::parse_args(args) {
-        Ok(options) if is_typed_task(&options) => typed_task(&options),
+    match options::parse(args) {
+        Ok(options) if is_typed_task(&options.client) => typed_task(&options),
+        Ok(options) if options.client.mode == Mode::Drive => {
+            eprintln!("drive mode needs a task: --text TEXT, or glide talk");
+            2
+        }
+        Err(message) if options::asks_for_drive(args) => {
+            eprintln!("{message}");
+            2
+        }
         // The client prints its own usage and errors.
         _ => freefall_windows::main(),
     }
@@ -17,10 +28,10 @@ fn is_typed_task(options: &Args) -> bool {
 }
 
 #[cfg(windows)]
-fn typed_task(options: &Args) -> i32 {
-    let text = options.text.as_deref().unwrap_or_default();
+fn typed_task(options: &TaskOptions) -> i32 {
+    let text = options.client.text.as_deref().unwrap_or_default();
     // As the client: never submit a task it would abandon at once.
-    if options.seconds == 0 {
+    if options.client.seconds == 0 {
         eprintln!("--seconds must give the task some time");
         return 1;
     }
@@ -31,7 +42,7 @@ fn typed_task(options: &Args) -> i32 {
 }
 
 #[cfg(not(windows))]
-fn typed_task(_: &Args) -> i32 {
+fn typed_task(_: &TaskOptions) -> i32 {
     freefall_windows::main()
 }
 

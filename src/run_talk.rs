@@ -23,15 +23,16 @@ pub fn run(speech: &Speech, client: &[String]) -> i32 {
 }
 
 fn talk(speech: &Speech, client: &[String]) -> Result<(), String> {
-    let options = freefall_client_core::runner::parse_args(client)?;
-    if options.text.is_some() {
+    let options = crate::session::options::parse(client)?;
+    let client = &options.client;
+    if client.text.is_some() {
         return Err("glide talk takes speech, not --text".into());
     }
-    if options.fake {
+    if client.fake {
         return Err("glide talk runs on this computer only, not with --fake".into());
     }
     // As the client: never submit a task it would abandon at once.
-    if options.seconds == 0 {
+    if client.seconds == 0 {
         return Err("--seconds must give the task some time".into());
     }
     let recording = match speech {
@@ -57,7 +58,10 @@ fn record(seconds: u64) -> Result<Recording, String> {
 }
 
 #[cfg(windows)]
-fn send(options: &freefall_client_core::runner::Args, recording: &Recording) -> Result<(), String> {
+fn send(
+    options: &crate::session::options::TaskOptions,
+    recording: &Recording,
+) -> Result<(), String> {
     let ask = crate::session::Ask::Speech(recording.pcm());
     crate::session::desktop::run(options, ask, |line| println!("{line}"))
 }
@@ -68,6 +72,6 @@ fn record(_: u64) -> Result<Recording, String> {
 }
 
 #[cfg(not(windows))]
-fn send(_: &freefall_client_core::runner::Args, _: &Recording) -> Result<(), String> {
+fn send(_: &crate::session::options::TaskOptions, _: &Recording) -> Result<(), String> {
     Err("spoken tasks run on Windows only".into())
 }
