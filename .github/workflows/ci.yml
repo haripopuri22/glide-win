@@ -27,6 +27,8 @@ jobs:
         run: cargo build --locked --release
       - name: Smoke test
         run: ./target/release/glide.exe --version
+      - name: Benchmark
+        run: ./target/release/glide-bench.exe
       - uses: actions/upload-artifact@v4
         with:
           name: glide-windows-x64

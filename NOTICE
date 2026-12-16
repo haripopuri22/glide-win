@@ -7,8 +7,13 @@ pinned commit by Cargo:
   - freefall-protocol
   - freefall-windows
 
-and runs the Freefall brain (Python). Freefall is distributed under the MIT
-License:
+and its benchmark recordings are copied from that repository at commit
+2c67a77efcbe2b9241bc88e3819b78595f016530:
+
+  - tests/fixtures/voice-bench/*.wav
+  - tests/fixtures/voice/cough.wav
+
+Freefall is distributed under the MIT License:
 
   Copyright (c) 2026 Freefall contributors
 

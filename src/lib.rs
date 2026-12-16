@@ -4,6 +4,9 @@
 //! `freefall-windows` crate. This crate adds what the desktop app needs on
 //! top of it.
 
+pub mod audio;
+pub mod bench;
+
 pub const APP_NAME: &str = "glide";
 
 /// True when the command line asks only for the version.
