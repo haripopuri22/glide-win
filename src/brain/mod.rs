@@ -4,6 +4,8 @@
 #[cfg(windows)]
 mod group;
 mod launch;
+#[cfg(windows)]
+mod listeners;
 mod port;
 mod process;
 
