@@ -7,10 +7,12 @@
 
 pub mod brain;
 pub mod cli;
+pub mod mic_test;
 pub mod model;
 pub mod run_brain;
 pub mod settings;
 pub mod tray;
+pub mod voice;
 
 use std::path::PathBuf;
 
