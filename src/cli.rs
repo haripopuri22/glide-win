@@ -43,7 +43,7 @@ pub const MIC_USAGE: &str = "usage: glide mic [--seconds N] [--out FILE.wav]";
 const MIC_SECONDS: u64 = 3;
 const MIC_LONGEST: u64 = 120;
 
-pub const TALK_USAGE: &str = "usage: glide talk (--wav FILE.wav | --record SECONDS) [--brain URL] [--mode M] [--private APP] [--seconds N] [--mode drive --drive-consent]";
+pub const TALK_USAGE: &str = "usage: glide talk (--wav FILE.wav | --record SECONDS) [--brain URL] [--mode M] [--private APP] [--seconds N] [--mode drive --drive-consent --private APP]";
 
 pub const APP_USAGE: &str = "usage: glide app [--brain URL] [--mode M] [--private APP]";
 

@@ -17,6 +17,9 @@ const WITH_VALUE: [&str; 5] = ["--brain", "--text", "--mode", "--private", "--se
 pub const NEEDS_CONSENT: &str = "drive mode moves your mouse and types on your keyboard; \
      add --drive-consent to allow it for this task";
 
+pub const NEEDS_APP: &str =
+    "drive mode needs --private APP, so glide's keys and clicks reach only that app";
+
 pub fn parse(args: &[String]) -> Result<TaskOptions, String> {
     let (rest, drive, drive_consent) = take_drive(args);
     let mut client = runner::parse_args(&rest)?;
@@ -26,6 +29,9 @@ pub fn parse(args: &[String]) -> Result<TaskOptions, String> {
         (true, true) if client.fake => {
             return Err("drive mode runs on this computer only, not with --fake".into());
         }
+        // Keys go to the window in front, which at the start is the terminal
+        // glide runs in; Private mode refuses input outside the named app.
+        (true, true) if client.private.is_none() => return Err(NEEDS_APP.into()),
         (true, true) => client.mode = Mode::Drive,
         (false, false) => {}
     }
@@ -57,8 +63,11 @@ fn take_drive(args: &[String]) -> (Vec<String>, bool, bool) {
             continue;
         }
         let Some(value) = words.next() else { break };
-        if word == "--mode" && value == "drive" {
-            drive = true;
+        // The last --mode wins, as in Freefall's parser.
+        if word == "--mode" {
+            drive = value == "drive";
+        }
+        if word == "--mode" && drive {
             rest.push("background".into());
         } else {
             rest.push(value.clone());
@@ -77,11 +86,48 @@ mod tests {
 
     #[test]
     fn drive_runs_only_with_consent() {
-        let options = parse(&words(&["--text", "hi", "--mode", "drive", CONSENT])).unwrap();
+        let options = parse(&words(&[
+            "--text",
+            "hi",
+            "--mode",
+            "drive",
+            CONSENT,
+            "--private",
+            "notepad",
+        ]))
+        .unwrap();
         assert_eq!(options.client.mode, Mode::Drive);
         assert!(options.drive_consent);
         let refused = parse(&words(&["--text", "hi", "--mode", "drive"]));
         assert_eq!(refused.err().as_deref(), Some(NEEDS_CONSENT));
+    }
+
+    #[test]
+    fn drive_needs_one_app() {
+        let refused = parse(&words(&["--text", "hi", "--mode", "drive", CONSENT]));
+        assert_eq!(refused.err().as_deref(), Some(NEEDS_APP));
+    }
+
+    #[test]
+    fn the_last_mode_wins() {
+        let options = parse(&words(&[
+            "--text", "hi", "--mode", "drive", "--mode", "dry-run",
+        ]))
+        .unwrap();
+        assert_eq!(options.client.mode, Mode::DryRun);
+        let options = parse(&words(&[
+            "--text",
+            "hi",
+            "--mode",
+            "dry-run",
+            "--mode",
+            "drive",
+            CONSENT,
+            "--private",
+            "x",
+        ]))
+        .unwrap();
+        assert_eq!(options.client.mode, Mode::Drive);
     }
 
     #[test]
