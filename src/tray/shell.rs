@@ -335,12 +335,19 @@ fn remove_icon() {
     }
 }
 
-/// The talk keys went down: listen, and show it without taking the focus.
+/// The talk keys went down. Pressed again while held (Space up and down
+/// between two checks), they end the first push to talk and start another.
 fn talk_pressed(window: HWND) {
+    if talk_key::is_held() {
+        talk_ended(talk_key::finish(window));
+    }
     let Some(status) = with_tray(|tray| tray.status.clone()) else {
         return;
     };
-    popover::show_listening(&status, KEYS);
+    // One task at a time: do not record what would be thrown away.
+    if !popover::show_listening(&status, KEYS) {
+        return;
+    }
     if let Err(why) = talk_key::pressed(window) {
         popover::show_talk_ended(&why);
     }
@@ -348,16 +355,25 @@ fn talk_pressed(window: HWND) {
 
 /// While the keys are held, nothing; once released, send what was said.
 fn talk_check_release(window: HWND) {
-    let Some(talked) = talk_key::check_release(window) else {
+    if let Some(talked) = talk_key::check_release(window) {
+        talk_ended(Some(talked));
+    }
+}
+
+fn talk_ended(talked: Option<Result<Talked, String>>) {
+    let Some(talked) = talked else {
         return;
     };
     let Some(status) = with_tray(|tray| tray.status.clone()) else {
         return;
     };
     match talked {
-        Ok(Talked::Speech(wav)) => popover::run_spoken(&status, &wav),
+        Ok(Talked::Speech { wav, cut }) => {
+            let note = cut.then_some("(only the first 2 minutes were sent)");
+            popover::run_spoken(&status, &wav, note);
+        }
         Ok(Talked::Tap) => {
-            popover::show_talk_ended(&format!("(too short: hold {KEYS} while you talk)"))
+            popover::show_talk_ended(&format!("(too short: hold {KEYS} while you talk)"));
         }
         Err(why) => popover::show_talk_ended(&why),
     }

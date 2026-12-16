@@ -43,6 +43,7 @@ const WIDTH: i32 = 460;
 const HEIGHT: i32 = 350;
 const MARGIN: i32 = 12;
 const OUTPUT_LINES: usize = 500;
+const BUSY: &str = "A task is still running: stop it first.";
 
 struct Popover {
     window: HWND,
@@ -105,12 +106,19 @@ fn open(brain: &BrainStatus) -> Option<(HWND, HWND)> {
     Some((window, task_box))
 }
 
-/// The talk keys are held: say so, without taking the focus.
-pub fn show_listening(brain: &BrainStatus, keys: &str) {
-    if show_quietly(brain) && with_popover(|p| p.task.is_none()).unwrap_or(false) {
-        with_popover(|p| p.output.clear());
-        show_output(&format!("listening... release {keys} to send"));
+/// The talk keys are held: say so, without taking the focus. False when
+/// a task is still running, which the user is told instead.
+pub fn show_listening(brain: &BrainStatus, keys: &str) -> bool {
+    if !show_quietly(brain) {
+        return false;
     }
+    if with_popover(|p| p.task.is_some()).unwrap_or(true) {
+        show_output(BUSY);
+        return false;
+    }
+    with_popover(|p| p.output.clear());
+    show_output(&format!("listening... release {keys} to send"));
+    true
 }
 
 /// A push to talk ended in nothing to send (a tap, a failed microphone).
@@ -122,11 +130,14 @@ pub fn show_talk_ended(line: &str) {
 
 /// Run a push to talk with the mode and app chosen in the popover. The
 /// recording is deleted once its task ends, or now if it cannot start.
-pub fn run_spoken(brain: &BrainStatus, wav: &Path) {
+pub fn run_spoken(brain: &BrainStatus, wav: &Path, note: Option<&str>) {
     show_quietly(brain);
     let started = start_request(|url, mode, app| TaskRequest::spoken(url, wav, mode, app));
     if started {
         with_popover(|p| p.speech = Some(wav.to_path_buf()));
+        if let Some(note) = note {
+            show_output(note);
+        }
     } else {
         let _ = std::fs::remove_file(wav);
     }
@@ -415,7 +426,7 @@ fn start_request(
         return false;
     };
     if busy {
-        show_output("A task is still running: stop it first.");
+        show_output(BUSY);
         return false;
     }
     let (mode, app) = (selected_mode(mode_box), window_text(app_box));

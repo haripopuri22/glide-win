@@ -6,7 +6,7 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -15,7 +15,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 
-use crate::voice::hold::{Hold, Released};
+use crate::voice::hold::{Hold, Released, SHORTEST_TALK};
 use crate::voice::{Microphone, Recording};
 
 pub const HOTKEY_ID: i32 = 1;
@@ -25,9 +25,10 @@ pub const KEYS: &str = "Ctrl+Space";
 
 /// What a release produced.
 pub enum Talked {
-    /// A recording saved here, for the brain to hear.
-    Speech(PathBuf),
-    /// A tap, dropped.
+    /// A recording saved here, for the brain to hear. `cut` says it ran
+    /// past the longest talk the brain takes, and only its start is there.
+    Speech { wav: PathBuf, cut: bool },
+    /// A tap, or a hold the microphone heard too little of: dropped.
     Tap,
 }
 
@@ -61,41 +62,51 @@ pub fn unregister(window: HWND) {
     let _ = unsafe { UnregisterHotKey(Some(window), HOTKEY_ID) };
 }
 
+/// Whether a push to talk is under way.
+pub fn is_held() -> bool {
+    TALK.with_borrow(|talk| talk.hold.is_held())
+}
+
 /// The keys went down: start recording, and watch for their release.
+/// Call `finish` first if one is under way.
 pub fn pressed(window: HWND) -> Result<(), String> {
-    let starts = TALK.with_borrow_mut(|talk| talk.hold.press(Instant::now()));
-    if !starts {
+    if !TALK.with_borrow_mut(|talk| talk.hold.press(Instant::now())) {
         return Ok(());
     }
     let recording = Arc::new(Mutex::new(Recording::new()));
     let sink = Arc::clone(&recording);
-    let microphone = Microphone::start(move |pcm| {
+    let started = Microphone::start(move |pcm| {
         if let Ok(mut recording) = sink.lock() {
             recording.push(pcm);
         }
     });
-    match microphone {
-        Ok(microphone) => {
-            TALK.with_borrow_mut(|talk| {
-                talk.microphone = Some(microphone);
-                talk.recording = recording;
-            });
-            // SAFETY: a timer on our own window.
-            unsafe {
-                SetTimer(
-                    Some(window),
-                    RELEASE_TIMER,
-                    CHECK_EVERY.as_millis() as u32,
-                    None,
-                )
-            };
-            Ok(())
-        }
+    let microphone = match started {
+        Ok(microphone) => microphone,
         Err(e) => {
             TALK.with_borrow_mut(|talk| talk.hold.release(Instant::now()));
-            Err(e)
+            return Err(e);
         }
+    };
+    // SAFETY: a timer on our own window.
+    let timer = unsafe {
+        SetTimer(
+            Some(window),
+            RELEASE_TIMER,
+            CHECK_EVERY.as_millis() as u32,
+            None,
+        )
+    };
+    if timer == 0 {
+        // Without the timer the release is never seen: do not record blind.
+        let _ = microphone.stop();
+        TALK.with_borrow_mut(|talk| talk.hold.release(Instant::now()));
+        return Err("Windows could not watch the talk keys; try again".into());
     }
+    TALK.with_borrow_mut(|talk| {
+        talk.microphone = Some(microphone);
+        talk.recording = recording;
+    });
+    Ok(())
 }
 
 /// On the timer: None while the keys are held; what was said once released.
@@ -103,6 +114,11 @@ pub fn check_release(window: HWND) -> Option<Result<Talked, String>> {
     if keys_down() {
         return None;
     }
+    finish(window)
+}
+
+/// End the push to talk now. None when none was under way.
+pub fn finish(window: HWND) -> Option<Result<Talked, String>> {
     // SAFETY: our own window's timer.
     let _ = unsafe { KillTimer(Some(window), RELEASE_TIMER) };
     let (released, microphone, recording) = TALK.with_borrow_mut(|talk| {
@@ -112,12 +128,23 @@ pub fn check_release(window: HWND) -> Option<Result<Talked, String>> {
             std::mem::take(&mut talk.recording),
         )
     });
-    let stopped = microphone.map_or(Ok(()), Microphone::stop);
-    Some(match (released?, stopped) {
-        (_, Err(e)) => Err(e),
-        (Released::TooShort, Ok(())) => Ok(Talked::Tap),
-        (Released::Send, Ok(())) => save(&recording).map(Talked::Speech),
-    })
+    let released = released?;
+    if let Some(Err(e)) = microphone.map(Microphone::stop) {
+        return Some(Err(e));
+    }
+    let recording = match recording.lock() {
+        Ok(recording) => recording,
+        Err(_) => return Some(Err("the recording failed".into())),
+    };
+    // The keys may be held longer than the microphone listened (it takes a
+    // moment to start): what counts is what it heard.
+    if released == Released::TooShort || recording.duration() < SHORTEST_TALK {
+        return Some(Ok(Talked::Tap));
+    }
+    Some(save(&recording).map(|wav| Talked::Speech {
+        wav,
+        cut: recording.ran_too_long(),
+    }))
 }
 
 fn keys_down() -> bool {
@@ -127,16 +154,20 @@ fn keys_down() -> bool {
     }
 }
 
-/// `%LOCALAPPDATA%\glide\voice\talk.wav`: one at a time, deleted once heard.
-fn save(recording: &Mutex<Recording>) -> Result<PathBuf, String> {
-    let wav = recording
-        .lock()
-        .map_err(|_| "the recording failed")?
-        .to_wav();
-    let path = crate::data_folder().join("voice").join("talk.wav");
+/// `%LOCALAPPDATA%\glide\voice\talk-<time>.wav`: a file of its own for
+/// each push to talk, deleted once heard.
+fn save(recording: &Recording) -> Result<PathBuf, String> {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|since| since.as_millis())
+        .unwrap_or_default();
+    let path = crate::data_folder()
+        .join("voice")
+        .join(format!("talk-{stamp}.wav"));
+    let cannot = |e: std::io::Error| format!("cannot save the recording: {e}");
     if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder).map_err(|e| format!("cannot save the recording: {e}"))?;
+        std::fs::create_dir_all(folder).map_err(cannot)?;
     }
-    std::fs::write(&path, wav).map_err(|e| format!("cannot save the recording: {e}"))?;
+    std::fs::write(&path, recording.to_wav()).map_err(cannot)?;
     Ok(path)
 }
