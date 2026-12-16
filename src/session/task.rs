@@ -106,10 +106,10 @@ pub fn run_task<T: Transport>(
     outcome
 }
 
-/// Like the client's `wait_for_task`, and also: any error before the task
-/// starts ends the wait, as the ask did not become a task (no speech, a
-/// missing key, busy); and for speech the first update says what the brain
-/// heard. Errors once the task runs are the client's to log.
+/// The client's `wait_for_task`, and for speech also: the first update says
+/// what the brain heard, and an error before it ends the wait, as the
+/// recording did not become a task (no speech, a missing key, busy). For
+/// typed text errors are only logged, exactly as the client does.
 fn wait_for_task<T: Transport>(
     client: &mut Client<T>,
     budget: Duration,
@@ -133,7 +133,7 @@ fn wait_for_task<T: Transport>(
             return Ok(());
         }
         match event {
-            Some(BrainEvent::Error(e)) if !heard => return Err(e.message),
+            Some(BrainEvent::Error(e)) if spoken && !heard => return Err(e.message),
             Some(BrainEvent::TaskUpdated(task)) => {
                 if !heard && spoken {
                     output(format!("heard: {}", task.title));
@@ -296,6 +296,30 @@ mod tests {
         );
         assert_eq!(outcome, Ok(()));
         assert!(lines.iter().all(|l| !l.starts_with("heard:")), "{lines:?}");
+    }
+
+    #[test]
+    fn a_typed_task_waits_past_an_early_error_as_the_client_does() {
+        let (mut client, mut connection, mut brain) = session();
+        brain_says(
+            &mut brain,
+            "error",
+            json!({"code": "frame", "message": "late frame"}),
+        );
+        brain_says(
+            &mut brain,
+            ev::TASK_UPDATED,
+            json!({"task_id": 1, "state": "done", "title": "open notepad"}),
+        );
+        let outcome = run_task(
+            &mut client,
+            &mut connection,
+            "s_1",
+            Ask::Text("open notepad"),
+            Duration::from_secs(5),
+            |_| {},
+        );
+        assert_eq!(outcome, Ok(()));
     }
 
     #[test]
