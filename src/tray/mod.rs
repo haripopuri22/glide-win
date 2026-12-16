@@ -2,8 +2,12 @@
 //! starts, says how the brain is doing, and stops it on Quit.
 
 #[cfg(windows)]
+mod popover;
+#[cfg(windows)]
 mod shell;
 mod status;
+pub mod task;
+pub mod task_process;
 
 #[cfg(windows)]
 pub use shell::run;

@@ -1,0 +1,437 @@
+//! The popover: type a task, run it, read what glide would do. It opens
+//! from the tray icon and hides (never closes) on Esc or the close button.
+//!
+//! Like the tray, its state is only borrowed to read or change it, never
+//! while a Windows call runs.
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{DEFAULT_GUI_FONT, GetStockObject};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::{EM_SCROLLCARET, EM_SETSEL};
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
+use windows::Win32::UI::WindowsAndMessaging::{
+    BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CreateWindowExW, DefWindowProcW, ES_AUTOHSCROLL,
+    ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, GetWindowTextLengthW, GetWindowTextW, HMENU,
+    IDCANCEL, IDOK, IsDialogMessageW, MSG, PostMessageW, RegisterClassW, SPI_GETWORKAREA, SW_HIDE,
+    SW_SHOW, SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW,
+    SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_SETFONT, WNDCLASSW, WS_BORDER,
+    WS_CAPTION, WS_CHILD, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
+    WS_VISIBLE, WS_VSCROLL,
+};
+use windows::core::{HSTRING, PCWSTR, w};
+
+use super::status::BrainStatus;
+use super::task::{OutputLog, TaskRequest};
+use super::task_process::{TaskEvent, TaskProcess};
+
+/// A task process has printed or ended.
+const WM_TASK: u32 = WM_APP + 10;
+const ID_TASK: i32 = 101;
+const ID_RUN: i32 = 102;
+const ID_STOP: i32 = 103;
+const ID_OUTPUT: i32 = 104;
+const WIDTH: i32 = 460;
+const HEIGHT: i32 = 320;
+const MARGIN: i32 = 12;
+const OUTPUT_LINES: usize = 500;
+const DRY_RUN_NOTE: &str = "Dry run: glide shows what it would do. Nothing is clicked or typed.";
+
+struct Popover {
+    window: HWND,
+    task_box: HWND,
+    run_button: HWND,
+    stop_button: HWND,
+    output_box: HWND,
+    brain: BrainStatus,
+    task: Option<TaskProcess>,
+    events: Receiver<TaskEvent>,
+    events_sender: Sender<TaskEvent>,
+    output: OutputLog,
+}
+
+thread_local! {
+    static POPOVER: RefCell<Option<Popover>> = const { RefCell::new(None) };
+}
+
+fn with_popover<R>(change: impl FnOnce(&mut Popover) -> R) -> Option<R> {
+    POPOVER.with_borrow_mut(|popover| popover.as_mut().map(change))
+}
+
+/// Show the popover by the tray, creating it the first time.
+pub fn show(brain: &BrainStatus) {
+    if with_popover(|p| p.brain = brain.clone()).is_none() {
+        let Ok(popover) = create(brain.clone()) else {
+            return;
+        };
+        POPOVER.with_borrow_mut(|slot| *slot = Some(popover));
+    }
+    let Some((window, task_box)) = with_popover(|p| (p.window, p.task_box)) else {
+        return;
+    };
+    place_by_the_tray(window);
+    // SAFETY: our own windows, on their own thread.
+    unsafe {
+        let _ = ShowWindow(window, SW_SHOW);
+        let _ = SetForegroundWindow(window);
+        let _ = SetFocus(Some(task_box));
+    }
+}
+
+/// The brain's state changed; the next task uses it.
+pub fn set_brain(brain: &BrainStatus) {
+    with_popover(|p| p.brain = brain.clone());
+}
+
+/// Let the popover handle Tab, Enter (Run) and Esc (hide) like a dialog.
+/// True when the message was the popover's.
+pub fn handles_dialog_key(message: &MSG) -> bool {
+    let Some(window) = with_popover(|p| p.window) else {
+        return false;
+    };
+    // SAFETY: a message from this thread's queue and our own window.
+    unsafe { IsDialogMessageW(window, message) }.as_bool()
+}
+
+/// Stop any running task and forget the popover.
+pub fn close() {
+    // Dropping a running task stops it.
+    POPOVER.with_borrow_mut(Option::take);
+}
+
+fn create(brain: BrainStatus) -> windows::core::Result<Popover> {
+    let class = w!("glide.popover");
+    // SAFETY: plain Win32 calls with valid strings; the window procedure has
+    // the signature Windows expects. Registering twice fails harmlessly.
+    unsafe {
+        let instance = GetModuleHandleW(None)?;
+        let class_info = WNDCLASSW {
+            lpfnWndProc: Some(window_procedure),
+            hInstance: instance.into(),
+            lpszClassName: class,
+            ..Default::default()
+        };
+        RegisterClassW(&class_info);
+        let window = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+            class,
+            w!("glide"),
+            WS_POPUP | WS_CAPTION | WS_SYSMENU,
+            0,
+            0,
+            WIDTH,
+            HEIGHT,
+            None,
+            None,
+            Some(instance.into()),
+            None,
+        )?;
+        let inner = WIDTH - 2 * MARGIN - 16;
+        let button = 76;
+        let task_box = child(
+            window,
+            w!("EDIT"),
+            PCWSTR::null(),
+            WS_BORDER | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+            (MARGIN, MARGIN, inner - 2 * (button + 6), 24),
+            ID_TASK,
+        )?;
+        let run_button = child(
+            window,
+            w!("BUTTON"),
+            w!("Run"),
+            WS_TABSTOP | WINDOW_STYLE(BS_DEFPUSHBUTTON as u32),
+            (MARGIN + inner - 2 * button - 6, MARGIN, button, 24),
+            ID_RUN,
+        )?;
+        let stop_button = child(
+            window,
+            w!("BUTTON"),
+            w!("Stop"),
+            WS_TABSTOP | WINDOW_STYLE(BS_PUSHBUTTON as u32),
+            (MARGIN + inner - button, MARGIN, button, 24),
+            ID_STOP,
+        )?;
+        let note = HSTRING::from(DRY_RUN_NOTE);
+        child(
+            window,
+            w!("STATIC"),
+            PCWSTR(note.as_ptr()),
+            WINDOW_STYLE(0),
+            (MARGIN, MARGIN + 32, inner, 18),
+            0,
+        )?;
+        let output_style = WS_BORDER
+            | WS_VSCROLL
+            | WINDOW_STYLE((ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32);
+        let output_box = child(
+            window,
+            w!("EDIT"),
+            PCWSTR::null(),
+            output_style,
+            (MARGIN, MARGIN + 56, inner, HEIGHT - 56 - 3 * MARGIN - 40),
+            ID_OUTPUT,
+        )?;
+        let _ = EnableWindow(stop_button, false);
+        let (events_sender, events) = channel();
+        Ok(Popover {
+            window,
+            task_box,
+            run_button,
+            stop_button,
+            output_box,
+            brain,
+            task: None,
+            events,
+            events_sender,
+            output: OutputLog::new(OUTPUT_LINES),
+        })
+    }
+}
+
+/// A control in the popover, in the standard dialog font.
+///
+/// # Safety
+/// `parent` must be a live window on this thread.
+unsafe fn child(
+    parent: HWND,
+    class: PCWSTR,
+    text: PCWSTR,
+    style: WINDOW_STYLE,
+    (x, y, width, height): (i32, i32, i32, i32),
+    id: i32,
+) -> windows::core::Result<HWND> {
+    // SAFETY: the caller's contract; the id is passed as the child's menu handle, as Win32 expects.
+    unsafe {
+        let control = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            class,
+            text,
+            WS_CHILD | WS_VISIBLE | style,
+            x,
+            y,
+            width,
+            height,
+            Some(parent),
+            Some(HMENU(id as isize as *mut _)),
+            None,
+            None,
+        )?;
+        let font = GetStockObject(DEFAULT_GUI_FONT);
+        SendMessageW(
+            control,
+            WM_SETFONT,
+            Some(WPARAM(font.0 as usize)),
+            Some(LPARAM(1)),
+        );
+        Ok(control)
+    }
+}
+
+/// Bottom right of the work area, above the taskbar where the tray is.
+fn place_by_the_tray(window: HWND) {
+    let mut work_area = RECT::default();
+    // SAFETY: SPI_GETWORKAREA fills a RECT.
+    let found = unsafe {
+        SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            Some((&raw mut work_area).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    if found.is_err() {
+        return;
+    }
+    let x = work_area.right - WIDTH - MARGIN;
+    let y = work_area.bottom - HEIGHT - MARGIN;
+    // SAFETY: our own window.
+    let _ = unsafe { SetWindowPos(window, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER) };
+}
+
+extern "system" fn window_procedure(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match message {
+        WM_COMMAND => {
+            match (wparam.0 & 0xFFFF) as i32 {
+                ID_RUN => run_task(),
+                ID_STOP => stop_task(),
+                // Enter in the task box arrives as IDOK.
+                id if id == IDOK.0 => run_task(),
+                id if id == IDCANCEL.0 => hide(window),
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_TASK => {
+            take_task_events();
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            hide(window);
+            LRESULT(0)
+        }
+        // SAFETY: every other message gets Windows' default handling.
+        _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
+    }
+}
+
+fn hide(window: HWND) {
+    // SAFETY: our own window.
+    let _ = unsafe { ShowWindow(window, SW_HIDE) };
+}
+
+fn run_task() {
+    let Some((window, task_box, brain, sender)) = with_popover(|p| {
+        (
+            p.window,
+            p.task_box,
+            p.brain.clone(),
+            p.events_sender.clone(),
+        )
+    }) else {
+        return;
+    };
+    if with_popover(|p| p.task.is_some()).unwrap_or(false) {
+        return;
+    }
+    let text = window_text(task_box);
+    let started = match &brain {
+        BrainStatus::Ready { url } => TaskRequest::new(url, &text)
+            .map_err(str::to_string)
+            .and_then(|request| start_task(window, &request, sender)),
+        other => Err(other.menu_line()),
+    };
+    with_popover(|p| p.output.clear());
+    match started {
+        Ok(task) => {
+            with_popover(|p| p.task = Some(task));
+            show_output(&format!("> {}", text.trim()));
+            set_running(true);
+        }
+        Err(message) => show_output(&message),
+    }
+}
+
+fn start_task(
+    window: HWND,
+    request: &TaskRequest,
+    sender: Sender<TaskEvent>,
+) -> Result<TaskProcess, String> {
+    let sender = Mutex::new(sender);
+    let window_id = window.0 as isize;
+    TaskProcess::start(&glide_exe(), &request.arguments(), move |event| {
+        if let Ok(sender) = sender.lock() {
+            let _ = sender.send(event);
+        }
+        // SAFETY: posting to a window owned by another thread is allowed.
+        let _ = unsafe {
+            PostMessageW(
+                Some(HWND(window_id as *mut _)),
+                WM_TASK,
+                WPARAM(0),
+                LPARAM(0),
+            )
+        };
+    })
+    .map_err(|e| format!("cannot start glide.exe: {e}"))
+}
+
+/// `glide.exe`, next to this program.
+fn glide_exe() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("glide.exe")))
+        .unwrap_or_else(|| PathBuf::from("glide.exe"))
+}
+
+fn stop_task() {
+    with_popover(|p| p.task.as_ref().map(TaskProcess::stop));
+}
+
+fn take_task_events() {
+    let events: Vec<TaskEvent> =
+        with_popover(|p| p.events.try_iter().collect()).unwrap_or_default();
+    for event in events {
+        match event {
+            TaskEvent::Line(line) => show_output(&line),
+            TaskEvent::Finished(code) => {
+                with_popover(|p| p.task = None);
+                show_output(&finished_line(code));
+                set_running(false);
+            }
+        }
+    }
+}
+
+fn finished_line(code: Option<i32>) -> String {
+    match code {
+        Some(0) => "(done)".into(),
+        Some(code) => format!("(stopped, exit code {code})"),
+        None => "(stopped)".into(),
+    }
+}
+
+fn show_output(line: &str) {
+    let Some((output_box, text)) = with_popover(|p| {
+        p.output.push(line);
+        (p.output_box, p.output.text())
+    }) else {
+        return;
+    };
+    let text = HSTRING::from(text);
+    // SAFETY: our own edit control; select the end and scroll to it.
+    unsafe {
+        let _ = SetWindowTextW(output_box, &text);
+        let end = GetWindowTextLengthW(output_box).max(0) as usize;
+        SendMessageW(
+            output_box,
+            EM_SETSEL,
+            Some(WPARAM(end)),
+            Some(LPARAM(end as isize)),
+        );
+        SendMessageW(output_box, EM_SCROLLCARET, None, None);
+    }
+}
+
+fn set_running(running: bool) {
+    let Some((run_button, stop_button)) = with_popover(|p| (p.run_button, p.stop_button)) else {
+        return;
+    };
+    // SAFETY: our own controls.
+    unsafe {
+        let _ = EnableWindow(run_button, !running);
+        let _ = EnableWindow(stop_button, running);
+    }
+}
+
+fn window_text(control: HWND) -> String {
+    // SAFETY: the buffer holds the length Windows reported plus the NUL.
+    unsafe {
+        let length = GetWindowTextLengthW(control).max(0) as usize;
+        let mut buffer = vec![0u16; length + 1];
+        let copied = GetWindowTextW(control, &mut buffer).max(0) as usize;
+        String::from_utf16_lossy(&buffer[..copied])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn how_a_task_ended_reads_plainly() {
+        assert_eq!(finished_line(Some(0)), "(done)");
+        assert_eq!(finished_line(Some(1)), "(stopped, exit code 1)");
+        assert_eq!(finished_line(None), "(stopped)");
+    }
+}
