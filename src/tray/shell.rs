@@ -28,13 +28,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, MessageBoxW, PostMessageW,
     PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SW_SHOWNORMAL, SetForegroundWindow,
     SetTimer, TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage,
-    WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP,
-    WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
+    WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_NULL,
+    WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
 use super::popover;
 use super::status::{BrainStatus, failure_message};
+use super::talk_key::{self, HOTKEY_ID, KEYS, RELEASE_TIMER, Talked};
 use crate::brain::BrainProcess;
 use crate::model::{BrainModels, FreefallConfig, MODELS, Model, has_key_in_environment};
 use crate::run_brain;
@@ -64,6 +65,8 @@ struct Tray {
     brain_result: Receiver<Result<BrainProcess, String>>,
     /// Explorer sends this when the taskbar is created again after a crash.
     taskbar_created: u32,
+    /// Whether hold-to-talk is on, for the menu.
+    talk_line: String,
 }
 
 thread_local! {
@@ -113,6 +116,10 @@ fn open() -> Result<(), String> {
     let models = run_brain::brain_models(None);
     let model = models.planner.as_deref().and_then(Model::find);
     let brain_result = start_brain_in_background(window, models);
+    let talk_line = match talk_key::register(window) {
+        Ok(()) => format!("Hold {KEYS} to talk"),
+        Err(why) => why,
+    };
     TRAY.with_borrow_mut(|tray| {
         *tray = Some(Tray {
             window,
@@ -122,6 +129,7 @@ fn open() -> Result<(), String> {
             brain: None,
             brain_result,
             taskbar_created,
+            talk_line,
         })
     });
     // At sign-in the taskbar may not be there yet: the timer and
@@ -234,12 +242,21 @@ extern "system" fn window_procedure(
             take_brain_result();
             LRESULT(0)
         }
+        WM_HOTKEY if wparam.0 == HOTKEY_ID as usize => {
+            talk_pressed(window);
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == RELEASE_TIMER => {
+            talk_check_release(window);
+            LRESULT(0)
+        }
         WM_TIMER if wparam.0 == WATCH_TIMER => {
             watch_brain();
             show_icon_if_missing();
             LRESULT(0)
         }
         WM_DESTROY => {
+            talk_key::unregister(window);
             remove_icon();
             // SAFETY: ends this thread's message loop.
             unsafe { PostQuitMessage(0) };
@@ -318,6 +335,34 @@ fn remove_icon() {
     }
 }
 
+/// The talk keys went down: listen, and show it without taking the focus.
+fn talk_pressed(window: HWND) {
+    let Some(status) = with_tray(|tray| tray.status.clone()) else {
+        return;
+    };
+    popover::show_listening(&status, KEYS);
+    if let Err(why) = talk_key::pressed(window) {
+        popover::show_talk_ended(&why);
+    }
+}
+
+/// While the keys are held, nothing; once released, send what was said.
+fn talk_check_release(window: HWND) {
+    let Some(talked) = talk_key::check_release(window) else {
+        return;
+    };
+    let Some(status) = with_tray(|tray| tray.status.clone()) else {
+        return;
+    };
+    match talked {
+        Ok(Talked::Speech(wav)) => popover::run_spoken(&status, &wav),
+        Ok(Talked::Tap) => {
+            popover::show_talk_ended(&format!("(too short: hold {KEYS} while you talk)"))
+        }
+        Err(why) => popover::show_talk_ended(&why),
+    }
+}
+
 fn show_popover() {
     if let Some(status) = with_tray(|tray| tray.status.clone()) {
         popover::show(&status);
@@ -329,9 +374,14 @@ fn is_taskbar_created(message: u32) -> bool {
 }
 
 fn show_menu(window: HWND) {
-    let Some((status_line, current, starting)) = with_tray(|tray| {
+    let Some((status_line, current, starting, talk_line)) = with_tray(|tray| {
         let starting = tray.status == BrainStatus::Starting;
-        (tray.status.menu_line(), tray.model, starting)
+        (
+            tray.status.menu_line(),
+            tray.model,
+            starting,
+            tray.talk_line.clone(),
+        )
     }) else {
         return;
     };
@@ -345,6 +395,8 @@ fn show_menu(window: HWND) {
         let Ok(menu) = CreatePopupMenu() else { return };
         let status_text = HSTRING::from(status_line);
         let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(status_text.as_ptr()));
+        let talk_text = HSTRING::from(talk_line);
+        let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(talk_text.as_ptr()));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN_POPOVER, w!("Open glide"));
         if let Ok(models) = CreatePopupMenu() {
