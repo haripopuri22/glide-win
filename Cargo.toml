@@ -1,0 +1,28 @@
+[package]
+name = "glide-win"
+description = "Unofficial Windows desktop app for Freefall: talk to your PC, it clicks"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+repository = "https://github.com/haripopuri22/glide-win"
+publish = false
+
+[lib]
+name = "glide"
+path = "src/lib.rs"
+
+[[bin]]
+name = "glide"
+path = "src/main.rs"
+
+# Freefall's client crates, pinned to one upstream commit. Move the pin on
+# purpose, after the brain at that commit has been checked with this app.
+[dependencies.freefall-windows]
+git = "https://github.com/walidboulanouar/freefall"
+rev = "2c67a77efcbe2b9241bc88e3819b78595f016530"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
