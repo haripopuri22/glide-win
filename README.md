@@ -20,26 +20,33 @@ Mac has. glide-win builds that app on top of Freefall instead of forking it:
 
 ## Status
 
-Early. Today `glide` is the Freefall Windows client as one command:
+Early. `glide brain` starts Freefall's brain on a free loopback port and
+keeps it running until Ctrl+C; the brain ends with glide however glide ends.
+It uses the brain bundled next to glide, or the one Freefall's own Windows
+installer puts in Program Files, or the Python you pass:
 
 ```powershell
-# 1. Start a Freefall brain (from Freefall's MSI, or `freefall serve` from source)
-& "C:\Program Files\Freefall\freefall-brain.cmd"
-
-# 2. Run a task. Dry-run is the default: nothing is clicked or typed.
-glide --text "Type Hello" --private notepad --mode background
+glide brain                                     # or: glide brain --python PATH\python.exe
+# in another terminal, with the URL it prints. Dry-run is the default.
+glide --brain ws://127.0.0.1:PORT/v1/session --text "Type Hello" --private notepad --mode background
 glide --version
 ```
 
+The brain needs a model key in its environment, for example
+`$env:OPENROUTER_API_KEY`. Its log is `%LOCALAPPDATA%\glide\logs\brain.log`.
 Esc twice stops everything.
 
 ## Roadmap
 
 1. [x] Project, CI on `windows-latest`, `glide` command
-2. [ ] Tray app: start the brain, type a task in a popover
-3. [ ] Hold-to-talk voice
-4. [ ] Companion overlay and the Drive mode consent screen
-5. [ ] MSI installer and first release
+2. [x] Start and stop Freefall's brain from glide
+3. [ ] Bundle the brain (embedded Python) with glide
+4. [ ] Tray app: a popover to type a task
+5. [ ] Hold-to-talk voice
+6. [ ] Companion overlay and the Drive mode consent screen
+7. [ ] MSI installer and first release
+8. [ ] Speed: patches to the bundled brain, measured against Freefall's
+       own benchmarks
 
 Each step lands as its own small pull request.
 

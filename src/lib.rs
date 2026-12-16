@@ -1,22 +1,15 @@
 //! glide-win: an unofficial Windows desktop app for Freefall.
 //!
+//! The brain is Freefall's own (Python), started and stopped by the app.
 //! Capture, accessibility, input and the session come from Freefall's
 //! `freefall-windows` crate. This crate adds what the desktop app needs on
-//! top of it.
+//! top of them.
+
+pub mod brain;
+pub mod cli;
+pub mod run_brain;
 
 pub const APP_NAME: &str = "glide";
-
-/// True when the command line asks only for the version.
-pub fn is_version_request<I, S>(args: I) -> bool
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<str>,
-{
-    let mut args = args.into_iter();
-    let first = args.next();
-    let is_only_argument = args.next().is_none();
-    is_only_argument && matches!(first.as_ref().map(AsRef::as_ref), Some("--version" | "-V"))
-}
 
 pub fn version_line() -> String {
     format!(
@@ -29,19 +22,6 @@ pub fn version_line() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn version_flag_alone_is_a_version_request() {
-        assert!(is_version_request(["--version"]));
-        assert!(is_version_request(["-V"]));
-    }
-
-    #[test]
-    fn task_arguments_are_not_a_version_request() {
-        assert!(!is_version_request(Vec::<String>::new()));
-        assert!(!is_version_request(["--text", "open notepad"]));
-        assert!(!is_version_request(["--version", "--fake"]));
-    }
 
     #[test]
     fn version_line_says_the_app_is_unofficial() {

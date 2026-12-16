@@ -1,7 +1,18 @@
+use glide::cli::{self, Request};
+
 fn main() {
-    if glide::is_version_request(std::env::args().skip(1)) {
-        println!("{}", glide::version_line());
-        return;
-    }
-    std::process::exit(freefall_windows::main());
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let code = match cli::parse(&args) {
+        Ok(Request::Version) => {
+            println!("{}", glide::version_line());
+            0
+        }
+        Ok(Request::Brain { python }) => glide::run_brain::run(python),
+        Ok(Request::Client) => freefall_windows::main(),
+        Err(usage) => {
+            eprintln!("{usage}");
+            2
+        }
+    };
+    std::process::exit(code);
 }
