@@ -233,11 +233,14 @@ mod tests {
         )
     }
 
+    /// PowerShell can take over 20 s to start on a busy CI machine.
+    const STARTS_LISTENING: Duration = Duration::from_secs(60);
+
     #[test]
     fn starts_once_the_brain_itself_listens() {
         let port = free_loopback_port().unwrap();
         let launch = listening_brain(port, "listens");
-        let brain = BrainProcess::start(&launch, Duration::from_secs(20)).unwrap();
+        let brain = BrainProcess::start(&launch, STARTS_LISTENING).unwrap();
         assert_eq!(brain.endpoint().port, port);
     }
 
@@ -281,7 +284,7 @@ mod tests {
     fn a_running_brain_has_no_exit_status_until_it_ends() {
         let port = free_loopback_port().unwrap();
         let mut brain =
-            BrainProcess::start(&listening_brain(port, "ends"), Duration::from_secs(20)).unwrap();
+            BrainProcess::start(&listening_brain(port, "ends"), STARTS_LISTENING).unwrap();
         assert_eq!(brain.exit_status(), None);
         brain.child.kill().unwrap();
         brain.child.wait().unwrap();
