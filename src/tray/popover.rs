@@ -473,14 +473,20 @@ fn show_output(line: &str) {
     }
 }
 
+/// While a task runs, its mode and app are fixed: the note must keep
+/// describing what the running task may do.
 fn set_running(running: bool) {
-    let Some((run_button, stop_button)) = with_popover(|p| (p.run_button, p.stop_button)) else {
+    let Some(controls) = with_popover(|p| [p.run_button, p.stop_button, p.mode_box, p.app_box])
+    else {
         return;
     };
+    let [run_button, stop_button, mode_box, app_box] = controls;
     // SAFETY: our own controls.
     unsafe {
         let _ = EnableWindow(run_button, !running);
         let _ = EnableWindow(stop_button, running);
+        let _ = EnableWindow(mode_box, !running);
+        let _ = EnableWindow(app_box, !running);
     }
 }
 
