@@ -9,10 +9,11 @@ use std::process::Child;
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
     SetInformationJobObject,
 };
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::core::PCWSTR;
 
 pub struct ProcessGroup {
@@ -38,6 +39,23 @@ impl ProcessGroup {
         let process = HANDLE(child.as_raw_handle());
         // SAFETY: both handles are open for the duration of the call.
         unsafe { AssignProcessToJobObject(self.job, process) }.map_err(io::Error::other)
+    }
+
+    /// True when the process with this id is in the group. A process that
+    /// has ended, or cannot be opened, is not.
+    pub fn contains(&self, process_id: u32) -> bool {
+        // SAFETY: a query-only handle, closed below.
+        let Ok(process) =
+            (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process_id) })
+        else {
+            return false;
+        };
+        let mut in_group = false.into();
+        // SAFETY: both handles are open; `in_group` is written by the call.
+        let asked = unsafe { IsProcessInJob(process, Some(self.job), &mut in_group) };
+        // SAFETY: the handle was opened above and is closed once.
+        let _ = unsafe { CloseHandle(process) };
+        asked.is_ok() && in_group.as_bool()
     }
 
     fn end_all_on_close(&self) -> io::Result<()> {
@@ -118,5 +136,20 @@ mod tests {
         );
         drop(group);
         assert!(wait_for(|| shell.try_wait().unwrap().is_some()));
+    }
+
+    #[test]
+    fn only_members_are_in_the_group() {
+        let group = ProcessGroup::new().unwrap();
+        let mut member = Command::new("ping.exe")
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        group.add(&member).unwrap();
+        assert!(group.contains(member.id()));
+        assert!(!group.contains(std::process::id()));
+        member.kill().unwrap();
+        member.wait().unwrap();
     }
 }

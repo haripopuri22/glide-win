@@ -1,7 +1,6 @@
 use std::fmt;
 use std::fs::File;
 use std::io;
-use std::net::TcpStream;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
@@ -10,7 +9,6 @@ use std::time::{Duration, Instant};
 use super::launch::{Endpoint, Launch};
 
 const POLL_EVERY: Duration = Duration::from_millis(50);
-const CONNECT_TIMEOUT: Duration = Duration::from_millis(200);
 const LOG_TAIL_LINES: usize = 20;
 
 /// A brain this app started. It is stopped when this value is dropped, so
@@ -19,7 +17,7 @@ pub struct BrainProcess {
     child: Child,
     endpoint: Endpoint,
     /// Ends the brain and what it started when glide ends, however it ends.
-    _group: Group,
+    group: Group,
 }
 
 #[derive(Debug)]
@@ -63,7 +61,7 @@ impl fmt::Display for StartError {
 impl std::error::Error for StartError {}
 
 impl BrainProcess {
-    /// Start the brain and wait until it accepts connections on its endpoint.
+    /// Start the brain and wait until it serves its endpoint.
     pub fn start(launch: &Launch, timeout: Duration) -> Result<Self, StartError> {
         let mut child = spawn(launch)?;
         let group = match contain(&child) {
@@ -77,7 +75,7 @@ impl BrainProcess {
         let mut brain = Self {
             child,
             endpoint: launch.endpoint,
-            _group: group,
+            group,
         };
         brain.wait_until_listening(&launch.log_file, timeout)?;
         Ok(brain)
@@ -103,7 +101,7 @@ impl BrainProcess {
                 let log_tail = read_tail(log_file, LOG_TAIL_LINES);
                 return Err(StartError::Exited { status, log_tail });
             }
-            if is_listening(self.endpoint) {
+            if serving(&self.group, self.endpoint) {
                 return Ok(());
             }
             if Instant::now() >= deadline {
@@ -167,7 +165,19 @@ fn without_console_window(command: &mut Command) {
 #[cfg(not(windows))]
 fn without_console_window(_: &mut Command) {}
 
-fn is_listening(endpoint: Endpoint) -> bool {
+/// True when the brain, or a process it started, listens on the endpoint.
+/// The port was free when glide chose it, but another program can take it
+/// while the brain starts; that program is never taken for the brain.
+#[cfg(windows)]
+fn serving(group: &Group, endpoint: Endpoint) -> bool {
+    super::listeners::listener_owners(endpoint.port)
+        .is_ok_and(|owners| owners.into_iter().any(|pid| group.contains(pid)))
+}
+
+#[cfg(not(windows))]
+fn serving(_: &Group, endpoint: Endpoint) -> bool {
+    use std::net::TcpStream;
+    const CONNECT_TIMEOUT: Duration = Duration::from_millis(200);
     TcpStream::connect_timeout(&endpoint.socket_addr(), CONNECT_TIMEOUT).is_ok()
 }
 
@@ -205,13 +215,36 @@ mod tests {
         launch("ping.exe", &["-n", "30", "127.0.0.1"], port, test)
     }
 
+    /// Listens on the port for 30 s, like a brain that has started.
+    fn listening_brain(port: u16, test: &str) -> Launch {
+        let script = format!(
+            "$l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, {port}); $l.Start(); Start-Sleep 30"
+        );
+        launch(
+            "powershell.exe",
+            &["-NoProfile", "-NonInteractive", "-Command", &script],
+            port,
+            test,
+        )
+    }
+
     #[test]
-    fn starts_once_the_endpoint_listens() {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let launch = still_starting(port, "listens");
-        let brain = BrainProcess::start(&launch, Duration::from_secs(5)).unwrap();
+    fn starts_once_the_brain_itself_listens() {
+        let port = free_loopback_port().unwrap();
+        let launch = listening_brain(port, "listens");
+        let brain = BrainProcess::start(&launch, Duration::from_secs(20)).unwrap();
         assert_eq!(brain.endpoint().port, port);
+    }
+
+    #[test]
+    fn another_program_on_the_port_is_not_the_brain() {
+        let other = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = other.local_addr().unwrap().port();
+        let launch = still_starting(port, "taken");
+        let error = BrainProcess::start(&launch, Duration::from_millis(500))
+            .err()
+            .unwrap();
+        assert!(matches!(error, StartError::TimedOut(_)), "{error}");
     }
 
     #[test]
