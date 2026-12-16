@@ -30,6 +30,42 @@ impl Recording {
         self.pcm.extend_from_slice(&pcm[..whole_samples]);
     }
 
+    /// A WAV file already in the brain's format (24 kHz mono PCM16), such
+    /// as one `glide mic --out` saved.
+    pub fn from_wav(wav: &[u8]) -> Result<Self, String> {
+        let unsupported = || "the WAV must be 24 kHz, mono, 16-bit PCM".to_string();
+        if wav.len() < 12 || &wav[..4] != b"RIFF" || &wav[8..12] != b"WAVE" {
+            return Err("not a WAV file".into());
+        }
+        let mut format_ok = false;
+        let mut rest = &wav[12..];
+        while rest.len() >= 8 {
+            let (id, size) = (
+                &rest[..4],
+                u32::from_le_bytes(rest[4..8].try_into().unwrap()) as usize,
+            );
+            let body = rest.get(8..8 + size).ok_or("the WAV file is cut short")?;
+            match id {
+                b"fmt " if body.len() >= 16 => {
+                    let field = |at: usize| u16::from_le_bytes([body[at], body[at + 1]]);
+                    let rate = u32::from_le_bytes(body[4..8].try_into().unwrap());
+                    format_ok =
+                        field(0) == 1 && field(2) == 1 && rate == SAMPLE_RATE && field(14) == 16;
+                }
+                b"data" if format_ok => {
+                    let mut recording = Self::new();
+                    recording.push(body);
+                    return Ok(recording);
+                }
+                b"data" => return Err(unsupported()),
+                _ => {}
+            }
+            // Chunks are padded to an even length.
+            rest = rest.get(8 + size + size % 2..).unwrap_or_default();
+        }
+        Err(unsupported())
+    }
+
     pub fn pcm(&self) -> &[u8] {
         &self.pcm
     }
@@ -123,6 +159,22 @@ mod tests {
         let mut recording = Recording::new();
         recording.push(&[1, 2, 3]);
         assert_eq!(recording.pcm(), [1, 2]);
+    }
+
+    #[test]
+    fn a_saved_wav_reads_back() {
+        let mut recording = Recording::new();
+        recording.push(&samples(&[5, -5, 9]));
+        let read = Recording::from_wav(&recording.to_wav()).unwrap();
+        assert_eq!(read.pcm(), recording.pcm());
+    }
+
+    #[test]
+    fn other_wav_formats_are_refused() {
+        let mut wav = Recording::new().to_wav();
+        wav[24..28].copy_from_slice(&16_000u32.to_le_bytes());
+        assert!(Recording::from_wav(&wav).is_err());
+        assert!(Recording::from_wav(b"not audio").is_err());
     }
 
     #[test]

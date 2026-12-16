@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use crate::run_talk::Speech;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
     Version,
@@ -16,6 +18,11 @@ pub enum Request {
         seconds: u64,
         out: Option<PathBuf>,
     },
+    /// A spoken task: the speech, then the client's own options.
+    Talk {
+        speech: Speech,
+        client: Vec<String>,
+    },
     /// Anything else goes to the Freefall Windows client unchanged.
     Client,
 }
@@ -27,11 +34,14 @@ pub const MIC_USAGE: &str = "usage: glide mic [--seconds N] [--out FILE.wav]";
 const MIC_SECONDS: u64 = 3;
 const MIC_LONGEST: u64 = 120;
 
+pub const TALK_USAGE: &str = "usage: glide talk (--wav FILE.wav | --record SECONDS) [--brain URL] [--mode M] [--private APP] [--seconds N]";
+
 pub fn parse(args: &[String]) -> Result<Request, String> {
     match args.first().map(String::as_str) {
         Some("--version" | "-V") if args.len() == 1 => Ok(Request::Version),
         Some("brain") => parse_brain(&args[1..]),
         Some("mic") => parse_mic(&args[1..]),
+        Some("talk") => parse_talk(&args[1..]),
         _ => Ok(Request::Client),
     }
 }
@@ -50,6 +60,33 @@ fn parse_brain(mut args: &[String]) -> Result<Request, String> {
         return Err(BRAIN_USAGE.to_string());
     }
     Ok(Request::Brain { python, model })
+}
+
+/// Takes the speech options out; the rest is the client's to check.
+fn parse_talk(args: &[String]) -> Result<Request, String> {
+    let mut speech = None;
+    let mut client = Vec::new();
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        let source = match word.as_str() {
+            "--wav" => words.next().map(|path| Speech::Wav(PathBuf::from(path))),
+            "--record" => words
+                .next()
+                .and_then(|n| n.parse().ok())
+                .filter(|n| (1..=MIC_LONGEST).contains(n))
+                .map(|seconds| Speech::Record { seconds }),
+            _ => {
+                client.push(word.clone());
+                continue;
+            }
+        };
+        if speech.is_some() || source.is_none() {
+            return Err(TALK_USAGE.to_string());
+        }
+        speech = source;
+    }
+    let speech = speech.ok_or(TALK_USAGE)?;
+    Ok(Request::Talk { speech, client })
 }
 
 fn parse_mic(mut args: &[String]) -> Result<Request, String> {
@@ -160,6 +197,31 @@ mod tests {
             &["mic", "--loud"],
         ] {
             assert_eq!(parse_words(words), Err(MIC_USAGE.to_string()), "{words:?}");
+        }
+    }
+
+    #[test]
+    fn talk_takes_one_speech_and_passes_the_rest_on() {
+        assert_eq!(
+            parse_words(&["talk", "--mode", "guide", "--wav", "a.wav"]),
+            Ok(Request::Talk {
+                speech: Speech::Wav(PathBuf::from("a.wav")),
+                client: vec!["--mode".into(), "guide".into()]
+            })
+        );
+        assert_eq!(
+            parse_words(&["talk", "--record", "4"]),
+            Ok(Request::Talk {
+                speech: Speech::Record { seconds: 4 },
+                client: vec![]
+            })
+        );
+        for words in [
+            &["talk"][..],
+            &["talk", "--wav", "a", "--record", "2"],
+            &["talk", "--record", "0"],
+        ] {
+            assert_eq!(parse_words(words), Err(TALK_USAGE.to_string()), "{words:?}");
         }
     }
 
