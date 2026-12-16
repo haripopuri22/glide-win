@@ -89,8 +89,8 @@ mod tests {
             Path::new(r"C:\glide\brain\python\python.exe"),
             Endpoint { port: 50000 },
             &BrainModels {
-                planner: "fake:demo".into(),
-                decider: "local".into(),
+                planner: Some("fake:demo".into()),
+                decider: Some("local".into()),
             },
             Path::new(r"C:\logs\brain.log"),
         );

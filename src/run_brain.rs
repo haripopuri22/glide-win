@@ -5,16 +5,19 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::brain::{BrainProcess, Endpoint, Launch, bundled_python, free_loopback_port};
-use crate::model::{BrainModels, Model, has_key_in_environment};
+use crate::model::{BrainModels, FreefallConfig, Model, has_key_in_environment};
 use crate::settings::{Settings, settings_file};
 
 /// Python's imports on a cold start can take several seconds.
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// `model` is a Freefall spec; without one, the tray's saved choice.
+/// `model` is a Freefall spec; without one, the model picked in the tray.
 pub fn run(python: Option<PathBuf>, model: Option<String>) -> i32 {
-    let planner = model.unwrap_or_else(|| chosen_model().spec.to_string());
-    let models = BrainModels::new(&planner, &has_key_in_environment);
+    let models = brain_models(model.as_deref());
+    let planner = models
+        .planner
+        .as_deref()
+        .unwrap_or("Freefall's configured model");
     match start(python, &models) {
         Ok(mut brain) => {
             let url = brain.endpoint().session_url();
@@ -39,11 +42,20 @@ pub fn run(python: Option<PathBuf>, model: Option<String>) -> i32 {
     }
 }
 
-/// The model saved in the settings, if its key is set; otherwise the first
-/// that can run.
-pub fn chosen_model() -> &'static Model {
-    let saved = Settings::load(&settings_file()).model;
-    Model::choose(saved.as_deref(), &has_key_in_environment)
+/// The models for a brain: `model` if given, else the one picked in the
+/// tray if its key is still set; see `BrainModels::new` for the rest.
+pub fn brain_models(model: Option<&str>) -> BrainModels {
+    let picked = model.or_else(|| picked_model().map(|picked| picked.spec));
+    BrainModels::new(
+        picked,
+        FreefallConfig::from_environment(),
+        &has_key_in_environment,
+    )
+}
+
+fn picked_model() -> Option<&'static Model> {
+    let saved = Settings::load(&settings_file()).model?;
+    Model::find(&saved).filter(|model| model.can_run(&has_key_in_environment))
 }
 
 /// Start a brain with these models: the given Python, or the first one
