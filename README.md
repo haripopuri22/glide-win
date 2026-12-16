@@ -20,36 +20,40 @@ Mac has. glide-win builds that app on top of Freefall instead of forking it:
 
 ## Status
 
-Early. `glide-tray.exe` puts glide in the tray: it starts the bundled brain,
-shows how it is doing in the icon's tooltip and menu, and stops it on Quit
-(right-click the icon). Only one runs at a time.
+Early, but usable. Run `glide-tray.exe`: glide sits in the tray, by the clock,
+and starts the bundled brain.
 
-`glide brain` starts Freefall's brain on a free loopback port and
-keeps it running until Ctrl+C; the brain ends with glide however glide ends.
-It uses the brain bundled next to glide, or the one Freefall's own Windows
-installer puts in Program Files, or the Python you pass:
+- **Type a task:** left-click the icon. Pick a mode: **Dry run** shows what
+  glide would do; **Guide** explains and points, never acts; **Background**
+  clicks and types inside one app, named in the App box (for example
+  `notepad`). Naming an app also shares only that app's windows.
+- **Say a task:** hold **Ctrl+Space**, talk, let go. The popover shows what the
+  brain heard and what it does, with the same mode and app.
+- **Pick the model:** right-click the icon, **Model**. A model is offered when
+  its key is in your environment (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
+  `GEMINI_API_KEY`, `OPENROUTER_API_KEY`); **Demo** runs offline. Speech is
+  transcribed by OpenAI by default, so voice needs `OPENAI_API_KEY`.
+- **Stop:** Esc twice stops everything; **Quit glide** stops the brain too.
+
+The brain's log is `%LOCALAPPDATA%\glide\logs\brain.log`; the menu opens it.
+
+From a terminal:
 
 ```powershell
-glide brain                                     # or: glide brain --python PATH\python.exe
-# in another terminal, with the URL it prints. Dry-run is the default.
+glide brain [--model openai:gpt-6-luna]        # prints the brain's URL; Ctrl+C stops it
 glide --brain ws://127.0.0.1:PORT/v1/session --text "Type Hello" --private notepad --mode background
+glide talk --record 5 --brain ws://127.0.0.1:PORT/v1/session   # or --wav FILE.wav
+glide mic                                      # check the microphone
 glide --version
 ```
-
-The brain needs a model key in its environment, for example
-`$env:OPENROUTER_API_KEY`. Its log is `%LOCALAPPDATA%\glide\logs\brain.log`.
-Esc twice stops everything.
 
 ## Roadmap
 
 1. [x] Project, CI on `windows-latest`, `glide` command
 2. [x] Start and stop Freefall's brain from glide
 3. [x] Bundle the brain (embedded Python) with glide
-4. [ ] Tray app
-   - [x] Tray icon that starts and stops the brain
-   - [ ] Popover to type a task
-   - [ ] Mode and target app
-5. [ ] Hold-to-talk voice
+4. [x] Tray app: icon, popover to type a task, model, mode and target app
+5. [x] Hold-to-talk voice (Ctrl+Space)
 6. [ ] Companion overlay and the Drive mode consent screen
 7. [ ] MSI installer and first release
 8. [ ] Speed: patches to the bundled brain, measured against Freefall's
