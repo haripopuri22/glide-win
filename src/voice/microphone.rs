@@ -28,7 +28,8 @@ const BUFFER_100NS: i64 = 2_000_000;
 /// Recording from the default microphone until dropped or stopped.
 pub struct Microphone {
     stop: Arc<AtomicBool>,
-    worker: Option<JoinHandle<()>>,
+    /// Ends with the error that stopped the recording early, if one did.
+    worker: Option<JoinHandle<Result<(), String>>>,
 }
 
 impl Microphone {
@@ -42,19 +43,21 @@ impl Microphone {
         let worker = thread::spawn(move || {
             // SAFETY: COM for this thread only, undone before it ends.
             let joined = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
-            match open_default_microphone() {
+            let recorded = match open_default_microphone() {
                 Ok(stream) => {
                     let _ = started.send(Ok(()));
-                    stream.run(&worker_stop, sink);
+                    stream.run(&worker_stop, sink)
                 }
                 Err(e) => {
                     let _ = started.send(Err(e));
+                    Ok(())
                 }
-            }
+            };
             if joined {
                 // SAFETY: pairs the successful CoInitializeEx above.
                 unsafe { CoUninitialize() };
             }
+            recorded
         });
         match result.recv() {
             Ok(Ok(())) => Ok(Self {
@@ -69,22 +72,26 @@ impl Microphone {
         }
     }
 
-    /// Stop and wait until the last audio has reached the sink.
-    pub fn stop(mut self) {
-        self.finish();
+    /// Stop and wait until the last audio has reached the sink. An error
+    /// says the microphone failed before (an unplugged headset, say): the
+    /// recording ends where it failed.
+    pub fn stop(mut self) -> Result<(), String> {
+        self.finish()
     }
 
-    fn finish(&mut self) {
+    fn finish(&mut self) -> Result<(), String> {
         self.stop.store(true, Ordering::SeqCst);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+        match self.worker.take().map(JoinHandle::join) {
+            Some(Ok(recorded)) => recorded,
+            Some(Err(_)) => Err("the microphone thread failed".into()),
+            None => Ok(()),
         }
     }
 }
 
 impl Drop for Microphone {
     fn drop(&mut self) {
-        self.finish();
+        let _ = self.finish();
     }
 }
 
@@ -145,18 +152,22 @@ fn brain_format() -> WAVEFORMATEX {
 }
 
 impl Stream {
-    fn run(self, stop: &AtomicBool, mut sink: impl FnMut(&[u8])) {
+    fn run(self, stop: &AtomicBool, mut sink: impl FnMut(&[u8])) -> Result<(), String> {
         let mut silence = Vec::new();
-        loop {
+        let recorded = loop {
             // Read what is there even when stopping: the last words count.
             let stopping = stop.load(Ordering::SeqCst);
-            if self.drain(&mut sink, &mut silence).is_err() || stopping {
-                break;
+            if let Err(e) = self.drain(&mut sink, &mut silence) {
+                break Err(format!("the microphone stopped working: {}", e.message()));
+            }
+            if stopping {
+                break Ok(());
             }
             thread::sleep(POLL);
-        }
+        };
         // SAFETY: the stream this thread started.
         let _ = unsafe { self.client.Stop() };
+        recorded
     }
 
     /// Hand every waiting packet to `sink`.

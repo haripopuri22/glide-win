@@ -55,7 +55,7 @@ fn record(length: Duration) -> Result<Recording, String> {
     })?;
     println!("recording {} s: say something", length.as_secs());
     std::thread::sleep(length);
-    microphone.stop();
+    microphone.stop()?;
     Arc::try_unwrap(recording)
         .ok()
         .and_then(|recording| recording.into_inner().ok())
