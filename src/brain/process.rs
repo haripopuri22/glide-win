@@ -170,7 +170,8 @@ fn without_console_window(_: &mut Command) {}
 /// while the brain starts; that program is never taken for the brain.
 #[cfg(windows)]
 fn serving(group: &Group, endpoint: Endpoint) -> bool {
-    matches!(super::listeners::listener_owner(endpoint.port), Ok(Some(pid)) if group.contains(pid))
+    super::listeners::listener_owners(endpoint.port)
+        .is_ok_and(|owners| owners.into_iter().any(|pid| group.contains(pid)))
 }
 
 #[cfg(not(windows))]

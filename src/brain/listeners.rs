@@ -16,9 +16,11 @@ const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
 /// address, remote port, owning process id.
 const ROW_FIELDS: usize = 6;
 
-/// The process listening on `port` on 127.0.0.1 (or on every address).
-pub fn listener_owner(port: u16) -> io::Result<Option<u32>> {
-    Ok(owner_in_table(&tcp_listeners()?, port))
+/// Every process listening on `port` on 127.0.0.1 or on every address.
+/// There can be more than one: a program on 0.0.0.0 and the brain on
+/// 127.0.0.1 may share a port.
+pub fn listener_owners(port: u16) -> io::Result<Vec<u32>> {
+    Ok(owners_in_table(&tcp_listeners()?, port))
 }
 
 /// The table as Windows writes it: the row count, then the rows.
@@ -45,16 +47,19 @@ fn tcp_listeners() -> io::Result<Vec<u32>> {
     }
 }
 
-fn owner_in_table(table: &[u32], port: u16) -> Option<u32> {
-    let (&count, rows) = table.split_first()?;
+fn owners_in_table(table: &[u32], port: u16) -> Vec<u32> {
+    let Some((&count, rows)) = table.split_first() else {
+        return Vec::new();
+    };
     rows.chunks_exact(ROW_FIELDS)
         .take(count as usize)
-        .find(|row| {
+        .filter(|row| {
             let address = Ipv4Addr::from(row[1].to_ne_bytes());
             let row_port = u16::from_be(row[2] as u16);
             row_port == port && (address.is_loopback() || address.is_unspecified())
         })
         .map(|row| row[5])
+        .collect()
 }
 
 #[cfg(test)]
@@ -69,21 +74,29 @@ mod tests {
     }
 
     #[test]
-    fn finds_the_owner_of_a_loopback_or_any_address_listener() {
+    fn finds_the_owners_of_loopback_and_any_address_listeners() {
         let mut table = vec![3];
         table.extend(row(Ipv4Addr::new(192, 168, 1, 5), 5000, 11));
         table.extend(row(Ipv4Addr::LOCALHOST, 5000, 22));
         table.extend(row(Ipv4Addr::UNSPECIFIED, 6000, 33));
-        assert_eq!(owner_in_table(&table, 5000), Some(22));
-        assert_eq!(owner_in_table(&table, 6000), Some(33));
-        assert_eq!(owner_in_table(&table, 7000), None);
-        assert_eq!(owner_in_table(&[], 5000), None);
+        assert_eq!(owners_in_table(&table, 5000), vec![22]);
+        assert_eq!(owners_in_table(&table, 6000), vec![33]);
+        assert!(owners_in_table(&table, 7000).is_empty());
+        assert!(owners_in_table(&[], 5000).is_empty());
+    }
+
+    #[test]
+    fn a_port_shared_by_any_address_and_loopback_has_both_owners() {
+        let mut table = vec![2];
+        table.extend(row(Ipv4Addr::UNSPECIFIED, 5000, 11));
+        table.extend(row(Ipv4Addr::LOCALHOST, 5000, 22));
+        assert_eq!(owners_in_table(&table, 5000), vec![11, 22]);
     }
 
     #[test]
     fn this_process_owns_its_own_listener() {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
-        assert_eq!(listener_owner(port).unwrap(), Some(std::process::id()));
+        assert_eq!(listener_owners(port).unwrap(), vec![std::process::id()]);
     }
 }
