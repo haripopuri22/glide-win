@@ -11,12 +11,23 @@ fn main() {
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DispatchMessageW, ES_AUTOVSCROLL, ES_MULTILINE,
         GetMessageW, MSG, MoveWindow, PostQuitMessage, RegisterClassW, SW_MAXIMIZE, SW_SHOW,
-        ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_DESTROY, WNDCLASSW,
-        WS_BORDER, WS_CHILD, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_DESTROY, WM_SETFOCUS,
+        WNDCLASSW, WS_BORDER, WS_CHILD, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
     };
     use windows::core::w;
 
+    use std::sync::atomic::{AtomicIsize, Ordering};
+
+    /// The text box, which takes the focus whenever the window gets it.
+    static TEXT_BOX: AtomicIsize = AtomicIsize::new(0);
+
     extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        if message == WM_SETFOCUS {
+            let text_box = HWND(TEXT_BOX.load(Ordering::Relaxed) as *mut _);
+            // SAFETY: a child of this window, on this thread.
+            let _ = unsafe { SetFocus(Some(text_box)) };
+            return LRESULT(0);
+        }
         if message == WM_DESTROY {
             // SAFETY: ends this thread's loop.
             unsafe { PostQuitMessage(0) };
@@ -76,6 +87,7 @@ fn main() {
             let _ = MoveWindow(text_box, 10, 10, 4000, 3000, true);
         }
         // Typed text lands in the text box.
+        TEXT_BOX.store(text_box.0 as isize, Ordering::Relaxed);
         let _ = SetFocus(Some(text_box));
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).as_bool() {

@@ -37,12 +37,12 @@ impl Input for ShowingInput {
         mode: Mode,
         target: Option<TargetBinding>,
     ) -> Result<&'static str, String> {
-        // Typing with no pointer position yet: mark where the text goes.
-        let from = self.last_point.or_else(|| {
-            types(events)
-                .then(|| typing_point(target.map(|t| t.pid)))
-                .flatten()
-        });
+        // Keys go to the focused field, wherever the pointer last was.
+        let from = if types(events) {
+            typing_point(target).or(self.last_point)
+        } else {
+            self.last_point
+        };
         if let Some(mark) = mark_for(events, from) {
             self.overlay.show(mark);
         }
