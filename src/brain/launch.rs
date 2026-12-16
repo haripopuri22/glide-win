@@ -1,6 +1,8 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
+use crate::model::BrainModels;
+
 /// Where a brain serves app sessions: always this computer's loopback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Endpoint {
@@ -33,7 +35,12 @@ impl Launch {
     /// own Windows package starts it. `-I` keeps user site-packages,
     /// PYTHONPATH and PYTHONUSERBASE from loading code into the brain; `-B`
     /// writes no bytecode next to the installed files.
-    pub fn freefall_serve(python: &Path, endpoint: Endpoint, log_file: &Path) -> Self {
+    pub fn freefall_serve(
+        python: &Path,
+        endpoint: Endpoint,
+        models: &BrainModels,
+        log_file: &Path,
+    ) -> Self {
         let host = Ipv4Addr::LOCALHOST.to_string();
         let port = endpoint.port.to_string();
         let arguments = [
@@ -47,9 +54,11 @@ impl Launch {
             "--port",
             &port,
         ];
+        let mut arguments = arguments.map(String::from).to_vec();
+        arguments.extend(models.arguments());
         Self {
             program: python.to_path_buf(),
-            arguments: arguments.map(String::from).to_vec(),
+            arguments,
             endpoint,
             log_file: log_file.to_path_buf(),
         }
@@ -79,6 +88,10 @@ mod tests {
         let launch = Launch::freefall_serve(
             Path::new(r"C:\glide\brain\python\python.exe"),
             Endpoint { port: 50000 },
+            &BrainModels {
+                planner: Some("fake:demo".into()),
+                decider: Some("local".into()),
+            },
             Path::new(r"C:\logs\brain.log"),
         );
         assert_eq!(
@@ -92,7 +105,11 @@ mod tests {
                 "--host",
                 "127.0.0.1",
                 "--port",
-                "50000"
+                "50000",
+                "--provider",
+                "fake:demo",
+                "--decider",
+                "local"
             ]
         );
         assert_eq!(

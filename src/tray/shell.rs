@@ -25,9 +25,9 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     DispatchMessageW, GetCursorPos, GetMessageW, IDI_APPLICATION, LoadIconW, MB_ICONERROR,
-    MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, MessageBoxW, PostMessageW, PostQuitMessage,
-    RegisterClassW, RegisterWindowMessageW, SW_SHOWNORMAL, SetForegroundWindow, SetTimer,
-    TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage,
+    MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, MessageBoxW, PostMessageW,
+    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SW_SHOWNORMAL, SetForegroundWindow,
+    SetTimer, TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage,
     WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP,
     WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
 };
@@ -36,7 +36,9 @@ use windows::core::{HSTRING, PCWSTR, w};
 use super::popover;
 use super::status::{BrainStatus, failure_message};
 use crate::brain::BrainProcess;
+use crate::model::{BrainModels, FreefallConfig, MODELS, Model, has_key_in_environment};
 use crate::run_brain;
+use crate::settings::{Settings, settings_file};
 
 /// The icon reports mouse events with this message.
 const WM_TRAY: u32 = WM_APP + 1;
@@ -48,10 +50,14 @@ const WATCH_EVERY_MS: u32 = 2_000;
 const MENU_OPEN_POPOVER: usize = 1;
 const MENU_OPEN_LOG: usize = 2;
 const MENU_QUIT: usize = 3;
+/// The Model submenu's items are this plus their place in `MODELS`.
+const MENU_FIRST_MODEL: usize = 100;
 
 struct Tray {
     window: HWND,
     status: BrainStatus,
+    /// The planner glide chose; None when Freefall's own config chose.
+    model: Option<&'static Model>,
     icon_shown: bool,
     /// Held so the brain runs as long as the tray; dropping it stops the brain.
     brain: Option<BrainProcess>,
@@ -104,11 +110,14 @@ fn open() -> Result<(), String> {
     let window = create_window()?;
     // SAFETY: a constant, NUL-terminated name.
     let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
-    let brain_result = start_brain_in_background(window);
+    let models = run_brain::brain_models(None);
+    let model = models.planner.as_deref().and_then(Model::find);
+    let brain_result = start_brain_in_background(window, models);
     TRAY.with_borrow_mut(|tray| {
         *tray = Some(Tray {
             window,
             status: BrainStatus::Starting,
+            model,
             icon_shown: false,
             brain: None,
             brain_result,
@@ -123,12 +132,15 @@ fn open() -> Result<(), String> {
     Ok(())
 }
 
-fn start_brain_in_background(window: HWND) -> Receiver<Result<BrainProcess, String>> {
+fn start_brain_in_background(
+    window: HWND,
+    models: BrainModels,
+) -> Receiver<Result<BrainProcess, String>> {
     let (sender, receiver) = channel();
     // A window handle is a plain number that any thread may post to.
     let window_id = window.0 as isize;
     thread::spawn(move || {
-        let _ = sender.send(run_brain::start(None));
+        let _ = sender.send(run_brain::start(None, &models));
         let window = HWND(window_id as *mut _);
         // SAFETY: posting to a window owned by another thread is allowed;
         // if the window is gone, the post fails and nothing happens.
@@ -317,9 +329,16 @@ fn is_taskbar_created(message: u32) -> bool {
 }
 
 fn show_menu(window: HWND) {
-    let Some(status_line) = with_tray(|tray| tray.status.menu_line()) else {
+    let Some((status_line, current, starting)) = with_tray(|tray| {
+        let starting = tray.status == BrainStatus::Starting;
+        (tray.status.menu_line(), tray.model, starting)
+    }) else {
         return;
     };
+    let model_names: Vec<HSTRING> = MODELS
+        .iter()
+        .map(|m| HSTRING::from(model_label(m)))
+        .collect();
     // SAFETY: the menu is created, shown and destroyed here; the strings
     // outlive the calls that read them.
     let chosen = unsafe {
@@ -328,6 +347,31 @@ fn show_menu(window: HWND) {
         let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(status_text.as_ptr()));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN_POPOVER, w!("Open glide"));
+        if let Ok(models) = CreatePopupMenu() {
+            for (place, (model, name)) in MODELS.iter().zip(&model_names).enumerate() {
+                let mut flags = MF_STRING;
+                if current == Some(model) {
+                    flags |= MF_CHECKED;
+                }
+                if !model.can_run(&has_key_in_environment) {
+                    flags |= MF_GRAYED;
+                }
+                let _ = AppendMenuW(
+                    models,
+                    flags,
+                    MENU_FIRST_MODEL + place,
+                    PCWSTR(name.as_ptr()),
+                );
+            }
+            // One brain at a time: no switching while one is starting.
+            let flags = if starting {
+                MF_POPUP | MF_GRAYED
+            } else {
+                MF_POPUP
+            };
+            // The submenu is destroyed with the menu.
+            let _ = AppendMenuW(menu, flags, models.0 as usize, w!("Model"));
+        }
         let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN_LOG, w!("Open the brain's log"));
         let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("Quit glide"));
         let mut cursor = POINT::default();
@@ -350,11 +394,60 @@ fn show_menu(window: HWND) {
     match chosen {
         MENU_OPEN_POPOVER => show_popover(),
         MENU_OPEN_LOG => open_file(run_brain::log_file()),
+        id if (MENU_FIRST_MODEL..MENU_FIRST_MODEL + MODELS.len()).contains(&id) => {
+            switch_model(&MODELS[id - MENU_FIRST_MODEL]);
+        }
         // SAFETY: our own window, on its own thread.
         MENU_QUIT => unsafe {
             let _ = DestroyWindow(window);
         },
         _ => {}
+    }
+}
+
+/// A model's menu line; one without its key says which to set.
+fn model_label(model: &Model) -> String {
+    match model.keys.first() {
+        Some(key) if !model.can_run(&has_key_in_environment) => {
+            format!("{} (set {key}, then restart glide)", model.name)
+        }
+        _ => model.name.to_string(),
+    }
+}
+
+/// Save the choice and restart the brain with it.
+fn switch_model(model: &'static Model) {
+    let Some((window, unchanged, starting)) = with_tray(|tray| {
+        let starting = tray.status == BrainStatus::Starting;
+        (tray.window, tray.model == Some(model), starting)
+    }) else {
+        return;
+    };
+    if unchanged || starting {
+        return;
+    }
+    let saved = Settings {
+        model: Some(model.spec.to_string()),
+    }
+    .save(&settings_file());
+    // Stop the old brain before the new one opens the log.
+    with_tray(|tray| tray.brain = None);
+    let models = BrainModels::new(
+        Some(model.spec),
+        FreefallConfig::from_environment(),
+        &has_key_in_environment,
+    );
+    let brain_result = start_brain_in_background(window, models);
+    with_tray(|tray| {
+        tray.model = Some(model);
+        tray.brain_result = brain_result;
+    });
+    set_status(BrainStatus::Starting);
+    if let Err(e) = saved {
+        show_error(&format!(
+            "glide switched to {}, but could not save the choice: {e}",
+            model.name
+        ));
     }
 }
 
