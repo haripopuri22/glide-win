@@ -12,6 +12,7 @@ use freefall_client_core::{Client, ClientConfig};
 use freefall_windows::{CLIENT_NAME, disclosure, win};
 
 use super::task::{Ask, Shared, run_task};
+use crate::overlay::{Overlay, ShowingInput};
 
 const CONNECT: Duration = Duration::from_secs(5);
 
@@ -21,7 +22,14 @@ pub fn run(a: &Args, ask: Ask, output: impl FnMut(String)) -> Result<(), String>
     eprintln!("{}", disclosure(a));
     win::init()?;
     let target = a.private.as_deref().map(win::find_target).transpose()?;
-    let backends = win::backends(target, a.mode == Mode::Background)?;
+    let mut backends = win::backends(target, a.mode == Mode::Background)?;
+    // Only modes that act post input; a missing overlay never stops a task.
+    if a.mode != Mode::DryRun
+        && let Ok(overlay) = Overlay::start()
+    {
+        let input = std::mem::replace(&mut backends.input, Box::new(NoInput));
+        backends.input = Box::new(ShowingInput::new(input, overlay));
+    }
     let monitor = win::monitor::Monitor::start()?;
     let mut config = ClientConfig::new(CLIENT_NAME);
     config.mode = a.mode;
@@ -59,6 +67,24 @@ pub fn run(a: &Args, ask: Ask, output: impl FnMut(String)) -> Result<(), String>
         budget,
         output,
     )
+}
+
+/// Stands in for the input backend for the moment it is wrapped.
+struct NoInput;
+
+impl freefall_client_core::backend::Input for NoInput {
+    fn name(&self) -> &'static str {
+        "none"
+    }
+
+    fn post(
+        &mut self,
+        _: &[freefall_client_core::plan::PlannedEvent],
+        _: Mode,
+        _: Option<TargetBinding>,
+    ) -> Result<&'static str, String> {
+        Err("no input".into())
+    }
 }
 
 /// The display that shows most of the app's topmost visible window, as the
