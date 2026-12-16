@@ -5,15 +5,20 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::brain::{BrainProcess, Endpoint, Launch, bundled_python, free_loopback_port};
+use crate::model::{BrainModels, Model, has_key_in_environment};
+use crate::settings::{Settings, settings_file};
 
 /// Python's imports on a cold start can take several seconds.
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 
-pub fn run(python: Option<PathBuf>) -> i32 {
-    match start(python) {
+/// `model` is a Freefall spec; without one, the tray's saved choice.
+pub fn run(python: Option<PathBuf>, model: Option<String>) -> i32 {
+    let planner = model.unwrap_or_else(|| chosen_model().spec.to_string());
+    let models = BrainModels::new(&planner, &has_key_in_environment);
+    match start(python, &models) {
         Ok(mut brain) => {
             let url = brain.endpoint().session_url();
-            println!("brain listening at {url} (Ctrl+C stops it)");
+            println!("brain listening at {url} with {planner} (Ctrl+C stops it)");
             println!("in another terminal: glide --brain {url} --text \"...\"");
             match brain.wait() {
                 Ok(status) if status.success() => 0,
@@ -34,15 +39,22 @@ pub fn run(python: Option<PathBuf>) -> i32 {
     }
 }
 
-/// Start a brain: the given Python, or the first one found (see
-/// `python_candidates`).
-pub fn start(python: Option<PathBuf>) -> Result<BrainProcess, String> {
+/// The model saved in the settings, if its key is set; otherwise the first
+/// that can run.
+pub fn chosen_model() -> &'static Model {
+    let saved = Settings::load(&settings_file()).model;
+    Model::choose(saved.as_deref(), &has_key_in_environment)
+}
+
+/// Start a brain with these models: the given Python, or the first one
+/// found (see `python_candidates`).
+pub fn start(python: Option<PathBuf>, models: &BrainModels) -> Result<BrainProcess, String> {
     let python = match python {
         Some(path) => path,
         None => find_python(&python_candidates(), |p| p.is_file()).ok_or_else(no_python_message)?,
     };
     let port = free_loopback_port().map_err(|e| format!("no free loopback port: {e}"))?;
-    let launch = Launch::freefall_serve(&python, Endpoint { port }, &log_file());
+    let launch = Launch::freefall_serve(&python, Endpoint { port }, models, &log_file());
     BrainProcess::start(&launch, START_TIMEOUT).map_err(|e| e.to_string())
 }
 
@@ -80,12 +92,9 @@ fn no_python_message() -> String {
     )
 }
 
-/// `%LOCALAPPDATA%\glide\logs\brain.log`, or the temp folder without one.
+/// `%LOCALAPPDATA%\glide\logs\brain.log`.
 pub fn log_file() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("glide").join("logs").join("brain.log")
+    crate::data_folder().join("logs").join("brain.log")
 }
 
 #[cfg(test)]

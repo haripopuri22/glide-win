@@ -7,7 +7,7 @@ fn main() {
             println!("{}", glide::version_line());
             0
         }
-        Ok(Request::Brain { python }) => glide::run_brain::run(python),
+        Ok(Request::Brain { python, model }) => glide::run_brain::run(python, model),
         Ok(Request::Client) => freefall_windows::main(),
         Err(usage) => {
             eprintln!("{usage}");

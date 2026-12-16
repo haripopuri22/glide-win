@@ -7,10 +7,22 @@
 
 pub mod brain;
 pub mod cli;
+pub mod model;
 pub mod run_brain;
+pub mod settings;
 pub mod tray;
 
+use std::path::PathBuf;
+
 pub const APP_NAME: &str = "glide";
+
+/// `%LOCALAPPDATA%\glide`, or the temp folder without one: glide's logs and settings.
+pub fn data_folder() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join(APP_NAME)
+}
 
 pub fn version_line() -> String {
     format!(
