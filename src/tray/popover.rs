@@ -15,10 +15,11 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{EM_SCROLLCARET, EM_SETSEL};
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CreateWindowExW, DefWindowProcW, ES_AUTOHSCROLL,
-    ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, GetWindowTextLengthW, GetWindowTextW, HMENU,
-    IDCANCEL, IDOK, IsDialogMessageW, MSG, PostMessageW, RegisterClassW, SPI_GETWORKAREA, SW_HIDE,
-    SW_SHOW, SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW,
+    BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE,
+    CBS_DROPDOWNLIST, CreateWindowExW, DefWindowProcW, ES_AUTOHSCROLL, ES_AUTOVSCROLL,
+    ES_MULTILINE, ES_READONLY, GetWindowTextLengthW, GetWindowTextW, HMENU, IDCANCEL, IDOK,
+    IsDialogMessageW, MSG, PostMessageW, RegisterClassW, SPI_GETWORKAREA, SW_HIDE, SW_SHOW,
+    SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW,
     SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW,
     WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_SETFONT, WNDCLASSW, WS_BORDER,
     WS_CAPTION, WS_CHILD, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
@@ -27,7 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{HSTRING, PCWSTR, w};
 
 use super::status::BrainStatus;
-use super::task::{OutputLog, TaskRequest};
+use super::task::{OutputLog, TaskMode, TaskRequest};
 use super::task_process::{TaskEvent, TaskProcess};
 
 /// A task process has printed or ended.
@@ -36,17 +37,21 @@ const ID_TASK: i32 = 101;
 const ID_RUN: i32 = 102;
 const ID_STOP: i32 = 103;
 const ID_OUTPUT: i32 = 104;
+const ID_MODE: i32 = 105;
+const ID_APP: i32 = 106;
 const WIDTH: i32 = 460;
-const HEIGHT: i32 = 320;
+const HEIGHT: i32 = 350;
 const MARGIN: i32 = 12;
 const OUTPUT_LINES: usize = 500;
-const DRY_RUN_NOTE: &str = "Dry run: glide shows what it would do. Nothing is clicked or typed.";
 
 struct Popover {
     window: HWND,
     task_box: HWND,
     run_button: HWND,
     stop_button: HWND,
+    mode_box: HWND,
+    app_box: HWND,
+    note: HWND,
     output_box: HWND,
     brain: BrainStatus,
     task: Option<TaskProcess>,
@@ -157,13 +162,52 @@ fn create(brain: BrainStatus) -> windows::core::Result<Popover> {
             (MARGIN + inner - button, MARGIN, button, 24),
             ID_STOP,
         )?;
-        let note = HSTRING::from(DRY_RUN_NOTE);
+        let mode_width = 110;
+        let mode_box = child(
+            window,
+            w!("COMBOBOX"),
+            PCWSTR::null(),
+            WS_TABSTOP | WS_VSCROLL | WINDOW_STYLE(CBS_DROPDOWNLIST as u32),
+            // A combo box's height includes its open list.
+            (MARGIN, MARGIN + 32, mode_width, 120),
+            ID_MODE,
+        )?;
+        for mode in TaskMode::ALL {
+            let name = HSTRING::from(mode.name());
+            SendMessageW(
+                mode_box,
+                CB_ADDSTRING,
+                None,
+                Some(LPARAM(name.as_ptr() as isize)),
+            );
+        }
+        SendMessageW(mode_box, CB_SETCURSEL, Some(WPARAM(0)), None);
+        let label_x = MARGIN + mode_width + 10;
+        let label_width = 112;
         child(
             window,
             w!("STATIC"),
-            PCWSTR(note.as_ptr()),
+            w!("App (e.g. notepad):"),
             WINDOW_STYLE(0),
-            (MARGIN, MARGIN + 32, inner, 18),
+            (label_x, MARGIN + 36, label_width, 18),
+            0,
+        )?;
+        let app_x = label_x + label_width;
+        let app_box = child(
+            window,
+            w!("EDIT"),
+            PCWSTR::null(),
+            WS_BORDER | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+            (app_x, MARGIN + 32, MARGIN + inner - app_x, 24),
+            ID_APP,
+        )?;
+        let note_text = HSTRING::from(TaskMode::DryRun.note());
+        let note = child(
+            window,
+            w!("STATIC"),
+            PCWSTR(note_text.as_ptr()),
+            WINDOW_STYLE(0),
+            (MARGIN, MARGIN + 64, inner, 18),
             0,
         )?;
         let output_style = WS_BORDER
@@ -174,7 +218,7 @@ fn create(brain: BrainStatus) -> windows::core::Result<Popover> {
             w!("EDIT"),
             PCWSTR::null(),
             output_style,
-            (MARGIN, MARGIN + 56, inner, HEIGHT - 56 - 3 * MARGIN - 40),
+            (MARGIN, MARGIN + 88, inner, HEIGHT - 88 - 3 * MARGIN - 40),
             ID_OUTPUT,
         )?;
         let _ = EnableWindow(stop_button, false);
@@ -184,6 +228,9 @@ fn create(brain: BrainStatus) -> windows::core::Result<Popover> {
             task_box,
             run_button,
             stop_button,
+            mode_box,
+            app_box,
+            note,
             output_box,
             brain,
             task: None,
@@ -262,7 +309,9 @@ extern "system" fn window_procedure(
 ) -> LRESULT {
     match message {
         WM_COMMAND => {
+            let notification = ((wparam.0 >> 16) & 0xFFFF) as u32;
             match (wparam.0 & 0xFFFF) as i32 {
+                ID_MODE if notification == CBN_SELCHANGE => show_mode_note(),
                 ID_RUN => run_task(),
                 ID_STOP => stop_task(),
                 // Enter in the task box arrives as IDOK.
@@ -291,10 +340,12 @@ fn hide(window: HWND) {
 }
 
 fn run_task() {
-    let Some((window, task_box, brain, sender)) = with_popover(|p| {
+    let Some((window, task_box, mode_box, app_box, brain, sender)) = with_popover(|p| {
         (
             p.window,
             p.task_box,
+            p.mode_box,
+            p.app_box,
             p.brain.clone(),
             p.events_sender.clone(),
         )
@@ -305,8 +356,9 @@ fn run_task() {
         return;
     }
     let text = window_text(task_box);
+    let (mode, app) = (selected_mode(mode_box), window_text(app_box));
     let started = match &brain {
-        BrainStatus::Ready { url } => TaskRequest::new(url, &text)
+        BrainStatus::Ready { url } => TaskRequest::new(url, &text, mode, &app)
             .map_err(str::to_string)
             .and_then(|request| start_task(window, &request, sender)),
         other => Err(other.menu_line()),
@@ -320,6 +372,24 @@ fn run_task() {
         }
         Err(message) => show_output(&message),
     }
+}
+
+fn selected_mode(mode_box: HWND) -> TaskMode {
+    // SAFETY: our own combo box.
+    let selected = unsafe { SendMessageW(mode_box, CB_GETCURSEL, None, None) }.0;
+    usize::try_from(selected)
+        .ok()
+        .and_then(|place| TaskMode::ALL.get(place).copied())
+        .unwrap_or(TaskMode::DryRun)
+}
+
+fn show_mode_note() {
+    let Some((mode_box, note)) = with_popover(|p| (p.mode_box, p.note)) else {
+        return;
+    };
+    let text = HSTRING::from(selected_mode(mode_box).note());
+    // SAFETY: our own static control.
+    let _ = unsafe { SetWindowTextW(note, &text) };
 }
 
 fn start_task(
@@ -403,14 +473,20 @@ fn show_output(line: &str) {
     }
 }
 
+/// While a task runs, its mode and app are fixed: the note must keep
+/// describing what the running task may do.
 fn set_running(running: bool) {
-    let Some((run_button, stop_button)) = with_popover(|p| (p.run_button, p.stop_button)) else {
+    let Some(controls) = with_popover(|p| [p.run_button, p.stop_button, p.mode_box, p.app_box])
+    else {
         return;
     };
+    let [run_button, stop_button, mode_box, app_box] = controls;
     // SAFETY: our own controls.
     unsafe {
         let _ = EnableWindow(run_button, !running);
         let _ = EnableWindow(stop_button, running);
+        let _ = EnableWindow(mode_box, !running);
+        let _ = EnableWindow(app_box, !running);
     }
 }
 

@@ -2,40 +2,102 @@
 
 use std::collections::VecDeque;
 
-/// A task to run against the brain. Dry-run only for now: glide says what
-/// it would do and clicks or types nothing.
+/// How far glide may go. Drive (acting on the whole screen) needs a consent
+/// step that glide does not have yet.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TaskMode {
+    DryRun,
+    Guide,
+    Background,
+}
+
+impl TaskMode {
+    pub const ALL: [TaskMode; 3] = [TaskMode::DryRun, TaskMode::Guide, TaskMode::Background];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            TaskMode::DryRun => "Dry run",
+            TaskMode::Guide => "Guide",
+            TaskMode::Background => "Background",
+        }
+    }
+
+    /// What the mode does, in one line under the controls.
+    pub fn note(self) -> &'static str {
+        match self {
+            TaskMode::DryRun => {
+                "Dry run: glide shows what it would do. Nothing is clicked or typed."
+            }
+            TaskMode::Guide => "Guide: glide explains and points. It never clicks or types.",
+            TaskMode::Background => {
+                "Background: glide clicks and types in the app named. Esc twice stops it."
+            }
+        }
+    }
+
+    /// The Freefall client's `--mode` value.
+    fn flag(self) -> &'static str {
+        match self {
+            TaskMode::DryRun => "dry-run",
+            TaskMode::Guide => "guide",
+            TaskMode::Background => "background",
+        }
+    }
+}
+
+/// A task to run against the brain.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TaskRequest {
     brain_url: String,
     text: String,
+    mode: TaskMode,
+    /// The program name of the only app glide sees (and, in Background,
+    /// acts in), e.g. `notepad`; None shares the full screen.
+    app: Option<String>,
 }
 
 pub const EMPTY_TASK: &str = "Type a task first.";
+pub const NEEDS_APP: &str = "Background works inside one app: name it first, e.g. notepad.";
 
 impl TaskRequest {
-    pub fn new(brain_url: &str, text: &str) -> Result<Self, &'static str> {
+    pub fn new(
+        brain_url: &str,
+        text: &str,
+        mode: TaskMode,
+        app: &str,
+    ) -> Result<Self, &'static str> {
         let text = text.trim();
         if text.is_empty() {
             return Err(EMPTY_TASK);
         }
+        let app = app.trim();
+        if app.is_empty() && mode == TaskMode::Background {
+            return Err(NEEDS_APP);
+        }
         Ok(Self {
             brain_url: brain_url.to_string(),
             text: text.to_string(),
+            mode,
+            app: (!app.is_empty()).then(|| app.to_string()),
         })
     }
 
     /// The `glide` command line that runs it.
     pub fn arguments(&self) -> Vec<String> {
-        [
+        let mut arguments = [
             "--brain",
             &self.brain_url,
             "--text",
             &self.text,
             "--mode",
-            "dry-run",
+            self.mode.flag(),
         ]
         .map(String::from)
-        .to_vec()
+        .to_vec();
+        if let Some(app) = &self.app {
+            arguments.extend(["--private".to_string(), app.clone()]);
+        }
+        arguments
     }
 }
 
@@ -79,8 +141,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_task_runs_as_a_dry_run_against_the_brain() {
-        let task = TaskRequest::new("ws://127.0.0.1:5000/v1/session", "  open notepad ").unwrap();
+    fn a_task_runs_in_its_mode_against_the_brain() {
+        let task = TaskRequest::new(
+            "ws://127.0.0.1:5000/v1/session",
+            "  open notepad ",
+            TaskMode::DryRun,
+            " ",
+        )
+        .unwrap();
         assert_eq!(
             task.arguments(),
             [
@@ -96,7 +164,34 @@ mod tests {
 
     #[test]
     fn a_blank_task_is_refused() {
-        assert_eq!(TaskRequest::new("ws://x", "   \r\n"), Err(EMPTY_TASK));
+        assert_eq!(
+            TaskRequest::new("ws://x", "   \r\n", TaskMode::DryRun, ""),
+            Err(EMPTY_TASK)
+        );
+    }
+
+    #[test]
+    fn background_needs_an_app_and_shares_only_it() {
+        assert_eq!(
+            TaskRequest::new("ws://x", "type hi", TaskMode::Background, ""),
+            Err(NEEDS_APP)
+        );
+        let task =
+            TaskRequest::new("ws://x", "type hi", TaskMode::Background, " notepad ").unwrap();
+        assert_eq!(
+            task.arguments()[4..],
+            ["--mode", "background", "--private", "notepad"]
+        );
+    }
+
+    #[test]
+    fn guide_may_be_limited_to_one_app() {
+        let task =
+            TaskRequest::new("ws://x", "where is save?", TaskMode::Guide, "notepad").unwrap();
+        assert_eq!(
+            task.arguments()[4..],
+            ["--mode", "guide", "--private", "notepad"]
+        );
     }
 
     #[test]
