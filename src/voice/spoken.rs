@@ -19,8 +19,6 @@ use freefall_client_core::transport::{Incoming, Transport};
 const PIECE: usize = 24_000;
 /// Event ids glide sends start here, far from the client's own (1, 2, ...).
 const FIRST_EVENT_ID: u64 = 1 << 48;
-/// The brain's answers when it could not use a recording.
-const AUDIO_ERRORS: [&str; 3] = ["audio", "audio_empty", "audio_busy"];
 const TIMED_OUT: &str = "timed out before the task ended";
 
 /// One connection used by both the client and glide.
@@ -97,7 +95,9 @@ pub fn run_spoken_task<T: Transport>(
 }
 
 /// Like the client's `wait_for_task`, and also: the first task update says
-/// what the brain heard, and an audio error before it ends the wait.
+/// what the brain heard, and any error before it ends the wait: the
+/// recording did not become a task (no speech, a missing key, busy).
+/// Errors once the task runs are the client's to log, as for typed tasks.
 fn wait_for_spoken_task<T: Transport>(
     client: &mut Client<T>,
     budget: Duration,
@@ -120,9 +120,7 @@ fn wait_for_spoken_task<T: Transport>(
             return Ok(());
         }
         match event {
-            Some(BrainEvent::Error(e)) if !heard && AUDIO_ERRORS.contains(&e.code.as_str()) => {
-                return Err(e.message);
-            }
+            Some(BrainEvent::Error(e)) if !heard => return Err(e.message),
             Some(BrainEvent::TaskUpdated(task)) => {
                 if !heard {
                     heard = true;
@@ -263,6 +261,25 @@ mod tests {
             lines.first().map(String::as_str),
             Some("heard: open notepad")
         );
+    }
+
+    #[test]
+    fn a_missing_key_ends_the_wait_too() {
+        let (mut client, mut connection, mut brain) = session();
+        brain_says(
+            &mut brain,
+            "error",
+            json!({"code": "missing_key", "message": "No key for the model"}),
+        );
+        let outcome = run_spoken_task(
+            &mut client,
+            &mut connection,
+            "s_1",
+            &[0; 4],
+            Duration::from_secs(5),
+            |_| {},
+        );
+        assert_eq!(outcome, Err("No key for the model".into()));
     }
 
     #[test]

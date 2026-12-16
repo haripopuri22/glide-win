@@ -27,11 +27,20 @@ fn talk(speech: &Speech, client: &[String]) -> Result<(), String> {
     if options.text.is_some() {
         return Err("glide talk takes speech, not --text".into());
     }
+    if options.fake {
+        return Err("glide talk runs on this computer only, not with --fake".into());
+    }
+    // As the client: never submit a task it would abandon at once.
+    if options.seconds == 0 {
+        return Err("--seconds must give the task some time".into());
+    }
     let recording = match speech {
         Speech::Wav(path) => read_wav(path)?,
+        // The microphone may hand over a few milliseconds past the limit:
+        // the recording keeps the first 120 s, which is what was asked.
         Speech::Record { seconds } => record(*seconds)?,
     };
-    if recording.ran_too_long() {
+    if recording.ran_too_long() && matches!(speech, Speech::Wav(_)) {
         return Err("that is longer than the brain transcribes at a time (120 s)".into());
     }
     send(&options, &recording)
