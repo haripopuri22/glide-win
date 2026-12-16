@@ -33,6 +33,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
+use super::popover;
 use super::status::{BrainStatus, failure_message};
 use crate::brain::BrainProcess;
 use crate::run_brain;
@@ -44,8 +45,9 @@ const WM_BRAIN: u32 = WM_APP + 2;
 const ICON_ID: u32 = 1;
 const WATCH_TIMER: usize = 1;
 const WATCH_EVERY_MS: u32 = 2_000;
-const MENU_OPEN_LOG: usize = 1;
-const MENU_QUIT: usize = 2;
+const MENU_OPEN_POPOVER: usize = 1;
+const MENU_OPEN_LOG: usize = 2;
+const MENU_QUIT: usize = 3;
 
 struct Tray {
     window: HWND,
@@ -76,6 +78,7 @@ pub fn run() -> i32 {
     match open() {
         Ok(()) => {
             pump_messages();
+            popover::close();
             // Dropping the state stops the brain.
             TRAY.with_borrow_mut(Option::take);
             0
@@ -191,6 +194,9 @@ fn pump_messages() {
     // SAFETY: the standard message loop on the thread that owns the window.
     unsafe {
         while GetMessageW(&mut message, None, 0, 0).as_bool() {
+            if popover::handles_dialog_key(&message) {
+                continue;
+            }
             let _ = TranslateMessage(&message);
             DispatchMessageW(&message);
         }
@@ -205,9 +211,10 @@ extern "system" fn window_procedure(
 ) -> LRESULT {
     match message {
         WM_TRAY => {
-            let mouse = lparam.0 as u32;
-            if matches!(mouse, WM_LBUTTONUP | WM_RBUTTONUP | WM_CONTEXTMENU) {
-                show_menu(window);
+            match lparam.0 as u32 {
+                WM_LBUTTONUP => show_popover(),
+                WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(window),
+                _ => {}
             }
             LRESULT(0)
         }
@@ -276,6 +283,7 @@ fn set_status(status: BrainStatus) {
         return;
     };
     notify_icon(window, NIM_MODIFY, &status);
+    popover::set_brain(&status);
     if let BrainStatus::Failed { reason } = &status {
         show_error(&failure_message(reason, &run_brain::log_file()));
     }
@@ -298,6 +306,12 @@ fn remove_icon() {
     }
 }
 
+fn show_popover() {
+    if let Some(status) = with_tray(|tray| tray.status.clone()) {
+        popover::show(&status);
+    }
+}
+
 fn is_taskbar_created(message: u32) -> bool {
     with_tray(|tray| tray.taskbar_created != 0 && tray.taskbar_created == message).unwrap_or(false)
 }
@@ -313,6 +327,7 @@ fn show_menu(window: HWND) {
         let status_text = HSTRING::from(status_line);
         let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(status_text.as_ptr()));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN_POPOVER, w!("Open glide"));
         let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN_LOG, w!("Open the brain's log"));
         let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("Quit glide"));
         let mut cursor = POINT::default();
@@ -333,6 +348,7 @@ fn show_menu(window: HWND) {
         chosen.0 as usize
     };
     match chosen {
+        MENU_OPEN_POPOVER => show_popover(),
         MENU_OPEN_LOG => open_file(run_brain::log_file()),
         // SAFETY: our own window, on its own thread.
         MENU_QUIT => unsafe {
