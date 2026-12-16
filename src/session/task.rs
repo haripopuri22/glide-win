@@ -1,5 +1,5 @@
-//! A spoken task: one session in which a recording takes the place of typed
-//! text. The brain transcribes it and runs what it heard as the task.
+//! One task in a started session: typed text, or a recording the brain
+//! transcribes and runs as what it heard.
 //!
 //! The flow follows Freefall's `runner::run_with_output` and
 //! `wait_for_task` (MIT, see NOTICE). The client does not send audio yet,
@@ -76,31 +76,44 @@ pub fn send_speech(
     ))
 }
 
-/// Send the recording in a started session, then answer the brain until the
-/// task it heard ends. Prints what it heard and how the task went, as the
-/// client does for typed tasks.
-pub fn run_spoken_task<T: Transport>(
+/// What the user asked for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Ask<'a> {
+    Text(&'a str),
+    /// 24 kHz mono PCM16, for the brain to transcribe.
+    Speech(&'a [u8]),
+}
+
+/// Send the ask in a started session, then answer the brain until its task
+/// ends. Prints how the task went, as the client does, and for speech first
+/// what the brain heard.
+pub fn run_task<T: Transport>(
     client: &mut Client<Shared<T>>,
     connection: &mut Shared<T>,
     session: &str,
-    pcm: &[u8],
+    ask: Ask,
     budget: Duration,
     mut output: impl FnMut(String),
 ) -> Result<(), String> {
-    send_speech(connection, session, client.now(), pcm)?;
+    match ask {
+        Ask::Text(text) => client.send_text(text)?,
+        Ask::Speech(pcm) => send_speech(connection, session, client.now(), pcm)?,
+    }
+    let spoken = matches!(ask, Ask::Speech(_));
     let start = Instant::now();
-    let outcome = wait_for_spoken_task(client, budget, || start.elapsed(), &mut output);
+    let outcome = wait_for_task(client, budget, spoken, || start.elapsed(), &mut output);
     report(client, &mut output);
     outcome
 }
 
-/// Like the client's `wait_for_task`, and also: the first task update says
-/// what the brain heard, and any error before it ends the wait: the
-/// recording did not become a task (no speech, a missing key, busy).
-/// Errors once the task runs are the client's to log, as for typed tasks.
-fn wait_for_spoken_task<T: Transport>(
+/// The client's `wait_for_task`, and for speech also: the first update says
+/// what the brain heard, and an error before it ends the wait, as the
+/// recording did not become a task (no speech, a missing key, busy). For
+/// typed text errors are only logged, exactly as the client does.
+fn wait_for_task<T: Transport>(
     client: &mut Client<T>,
     budget: Duration,
+    spoken: bool,
     mut elapsed: impl FnMut() -> Duration,
     output: &mut impl FnMut(String),
 ) -> Result<(), String> {
@@ -120,12 +133,12 @@ fn wait_for_spoken_task<T: Transport>(
             return Ok(());
         }
         match event {
-            Some(BrainEvent::Error(e)) if !heard => return Err(e.message),
+            Some(BrainEvent::Error(e)) if spoken && !heard => return Err(e.message),
             Some(BrainEvent::TaskUpdated(task)) => {
-                if !heard {
-                    heard = true;
+                if !heard && spoken {
                     output(format!("heard: {}", task.title));
                 }
+                heard = true;
                 match task.state.as_str() {
                     "done" => return Ok(()),
                     "stopped" => return Err("task stopped".into()),
@@ -248,11 +261,11 @@ mod tests {
             json!({"task_id": 1, "state": "done", "title": "open notepad"}),
         );
         let mut lines = Vec::new();
-        let outcome = run_spoken_task(
+        let outcome = run_task(
             &mut client,
             &mut connection,
             "s_1",
-            &[0; 4],
+            Ask::Speech(&[0; 4]),
             Duration::from_secs(5),
             |l| lines.push(l),
         );
@@ -264,6 +277,52 @@ mod tests {
     }
 
     #[test]
+    fn a_typed_task_is_sent_as_text_and_echoes_nothing() {
+        let (mut client, mut connection, mut brain) = session();
+        sent(&mut brain);
+        brain_says(
+            &mut brain,
+            ev::TASK_UPDATED,
+            json!({"task_id": 1, "state": "done", "title": "open notepad"}),
+        );
+        let mut lines = Vec::new();
+        let outcome = run_task(
+            &mut client,
+            &mut connection,
+            "s_1",
+            Ask::Text("open notepad"),
+            Duration::from_secs(5),
+            |l| lines.push(l),
+        );
+        assert_eq!(outcome, Ok(()));
+        assert!(lines.iter().all(|l| !l.starts_with("heard:")), "{lines:?}");
+    }
+
+    #[test]
+    fn a_typed_task_waits_past_an_early_error_as_the_client_does() {
+        let (mut client, mut connection, mut brain) = session();
+        brain_says(
+            &mut brain,
+            "error",
+            json!({"code": "frame", "message": "late frame"}),
+        );
+        brain_says(
+            &mut brain,
+            ev::TASK_UPDATED,
+            json!({"task_id": 1, "state": "done", "title": "open notepad"}),
+        );
+        let outcome = run_task(
+            &mut client,
+            &mut connection,
+            "s_1",
+            Ask::Text("open notepad"),
+            Duration::from_secs(5),
+            |_| {},
+        );
+        assert_eq!(outcome, Ok(()));
+    }
+
+    #[test]
     fn a_missing_key_ends_the_wait_too() {
         let (mut client, mut connection, mut brain) = session();
         brain_says(
@@ -271,11 +330,11 @@ mod tests {
             "error",
             json!({"code": "missing_key", "message": "No key for the model"}),
         );
-        let outcome = run_spoken_task(
+        let outcome = run_task(
             &mut client,
             &mut connection,
             "s_1",
-            &[0; 4],
+            Ask::Speech(&[0; 4]),
             Duration::from_secs(5),
             |_| {},
         );
@@ -290,11 +349,11 @@ mod tests {
             "error",
             json!({"code": "audio", "message": "No speech heard"}),
         );
-        let outcome = run_spoken_task(
+        let outcome = run_task(
             &mut client,
             &mut connection,
             "s_1",
-            &[0; 4],
+            Ask::Speech(&[0; 4]),
             Duration::from_secs(5),
             |_| {},
         );

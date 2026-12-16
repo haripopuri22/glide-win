@@ -1,0 +1,9 @@
+//! glide's own client sessions: Freefall's client core and Windows
+//! backends, run by glide so it can send speech, and later draw where it
+//! acts and ask consent for Drive.
+
+#[cfg(windows)]
+pub mod desktop;
+pub mod task;
+
+pub use task::Ask;
