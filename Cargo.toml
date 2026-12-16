@@ -22,6 +22,11 @@ path = "src/bin/glide-tray.rs"
 
 # Freefall's client crates, pinned to one upstream commit. Move the pin on
 # purpose, after the brain at that commit has been checked with this app.
+# Its client core too, at the same commit: glide runs voice sessions with it.
+[dependencies.freefall-client-core]
+git = "https://github.com/walidboulanouar/freefall"
+rev = "2c67a77efcbe2b9241bc88e3819b78595f016530"
+
 [dependencies.freefall-windows]
 git = "https://github.com/walidboulanouar/freefall"
 rev = "2c67a77efcbe2b9241bc88e3819b78595f016530"
@@ -45,6 +50,10 @@ features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ]
+
+[dev-dependencies]
+# Builds the brain's JSON events in the voice session's tests.
+serde_json = "1"
 
 [profile.release]
 lto = true

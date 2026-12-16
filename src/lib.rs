@@ -10,6 +10,7 @@ pub mod cli;
 pub mod mic_test;
 pub mod model;
 pub mod run_brain;
+pub mod run_talk;
 pub mod settings;
 pub mod tray;
 pub mod voice;

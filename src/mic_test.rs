@@ -44,7 +44,7 @@ fn report(recording: &Recording) {
 }
 
 #[cfg(windows)]
-fn record(length: Duration) -> Result<Recording, String> {
+pub fn record(length: Duration) -> Result<Recording, String> {
     use crate::voice::Microphone;
     let recording = Arc::new(Mutex::new(Recording::new()));
     let sink = Arc::clone(&recording);

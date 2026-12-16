@@ -1,0 +1,303 @@
+//! A spoken task: one session in which a recording takes the place of typed
+//! text. The brain transcribes it and runs what it heard as the task.
+//!
+//! The flow follows Freefall's `runner::run_with_output` and
+//! `wait_for_task` (MIT, see NOTICE). The client does not send audio yet,
+//! so glide shares the session's connection and sends the brain's audio
+//! frames and `input.audio.end` itself, between the client's own messages.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use freefall_client_core::Client;
+use freefall_client_core::media::{self, MediaKind};
+use freefall_client_core::protocol::{BrainEvent, encode, ev};
+use freefall_client_core::transport::{Incoming, Transport};
+
+/// Audio goes out in pieces of this many bytes: half a second each.
+const PIECE: usize = 24_000;
+/// Event ids glide sends start here, far from the client's own (1, 2, ...).
+const FIRST_EVENT_ID: u64 = 1 << 48;
+const TIMED_OUT: &str = "timed out before the task ended";
+
+/// One connection used by both the client and glide.
+pub struct Shared<T>(Arc<Mutex<T>>);
+
+impl<T> Shared<T> {
+    pub fn new(transport: T) -> Self {
+        Self(Arc::new(Mutex::new(transport)))
+    }
+
+    fn with<R>(&self, use_it: impl FnOnce(&mut T) -> Result<R, String>) -> Result<R, String> {
+        let mut transport = self.0.lock().map_err(|_| "the connection failed")?;
+        use_it(&mut transport)
+    }
+}
+
+impl<T> Clone for Shared<T> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl<T: Transport> Transport for Shared<T> {
+    fn send_text(&mut self, text: String) -> Result<(), String> {
+        self.with(|t| t.send_text(text))
+    }
+
+    fn send_binary(&mut self, bytes: Vec<u8>) -> Result<(), String> {
+        self.with(|t| t.send_binary(bytes))
+    }
+
+    fn recv(&mut self, timeout: Duration) -> Result<Option<Incoming>, String> {
+        self.with(|t| t.recv(timeout))
+    }
+}
+
+/// Send a recording (24 kHz mono PCM16) and mark its end, which asks the
+/// brain to transcribe it.
+pub fn send_speech(
+    connection: &mut impl Transport,
+    session: &str,
+    now: f64,
+    pcm: &[u8],
+) -> Result<(), String> {
+    for (seq, piece) in pcm.chunks(PIECE).enumerate() {
+        connection.send_binary(media::encode(MediaKind::AudioIn, now, seq as u32, piece))?;
+    }
+    let no_data: HashMap<String, String> = HashMap::new();
+    connection.send_text(encode(
+        ev::INPUT_AUDIO_END,
+        Some(session),
+        now,
+        FIRST_EVENT_ID,
+        &no_data,
+    ))
+}
+
+/// Send the recording in a started session, then answer the brain until the
+/// task it heard ends. Prints what it heard and how the task went, as the
+/// client does for typed tasks.
+pub fn run_spoken_task<T: Transport>(
+    client: &mut Client<Shared<T>>,
+    connection: &mut Shared<T>,
+    session: &str,
+    pcm: &[u8],
+    budget: Duration,
+    mut output: impl FnMut(String),
+) -> Result<(), String> {
+    send_speech(connection, session, client.now(), pcm)?;
+    let start = Instant::now();
+    let outcome = wait_for_spoken_task(client, budget, || start.elapsed(), &mut output);
+    report(client, &mut output);
+    outcome
+}
+
+/// Like the client's `wait_for_task`, and also: the first task update says
+/// what the brain heard, and any error before it ends the wait: the
+/// recording did not become a task (no speech, a missing key, busy).
+/// Errors once the task runs are the client's to log, as for typed tasks.
+fn wait_for_spoken_task<T: Transport>(
+    client: &mut Client<T>,
+    budget: Duration,
+    mut elapsed: impl FnMut() -> Duration,
+    output: &mut impl FnMut(String),
+) -> Result<(), String> {
+    let mut last_frame = Duration::ZERO;
+    let mut heard = false;
+    loop {
+        let remaining = budget.saturating_sub(elapsed());
+        if remaining.is_zero() {
+            return Err(TIMED_OUT.into());
+        }
+        client.poll_user()?;
+        if client.stopped() {
+            return Ok(());
+        }
+        let event = client.pump(remaining.min(Duration::from_millis(100)))?;
+        if client.stopped() {
+            return Ok(());
+        }
+        match event {
+            Some(BrainEvent::Error(e)) if !heard => return Err(e.message),
+            Some(BrainEvent::TaskUpdated(task)) => {
+                if !heard {
+                    heard = true;
+                    output(format!("heard: {}", task.title));
+                }
+                match task.state.as_str() {
+                    "done" => return Ok(()),
+                    "stopped" => return Err("task stopped".into()),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        let now = elapsed();
+        if now >= budget {
+            return Err(TIMED_OUT.into());
+        }
+        if now.saturating_sub(last_frame) >= Duration::from_secs(1) {
+            client.capture_once()?;
+            last_frame = elapsed();
+        }
+    }
+}
+
+/// The client's closing lines: command results, what was said, a stop.
+fn report<T: Transport>(client: &mut Client<T>, output: &mut impl FnMut(String)) {
+    let released = client.release_input();
+    for result in &client.results {
+        let error = result.error.as_deref().unwrap_or_default();
+        output(format!("{} ok={} {error}", result.cmd_id, result.ok));
+    }
+    for said in &client.said {
+        output(format!("say: {said}"));
+    }
+    if client.stopped() {
+        output("stopped: Esc pressed twice".into());
+    }
+    if !released.is_empty() {
+        output(format!("released: {}", released.join(", ")));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use freefall_client_core::ClientConfig;
+    use freefall_client_core::fakes;
+    use freefall_client_core::runner::FAKE_TARGET;
+    use freefall_client_core::transport::{MemTransport, mem_pair};
+    use serde_json::{Value, json};
+
+    /// A started session on the fake backends, and the brain's end of it.
+    fn session() -> (
+        Client<Shared<MemTransport>>,
+        Shared<MemTransport>,
+        MemTransport,
+    ) {
+        let (transport, mut brain) = mem_pair();
+        let connection = Shared::new(transport);
+        let (backends, _) = fakes::backends(Some(FAKE_TARGET));
+        let mut client = Client::new(ClientConfig::new("test"), connection.clone(), backends);
+        let created = json!({"session": "s_1", "brain": "test"});
+        brain
+            .send_text(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &created))
+            .unwrap();
+        client.start(Duration::from_secs(1)).unwrap();
+        (client, connection, brain)
+    }
+
+    fn sent(brain: &mut MemTransport) -> Vec<Incoming> {
+        let mut all = Vec::new();
+        while let Ok(Some(message)) = brain.recv(Duration::from_millis(10)) {
+            all.push(message);
+        }
+        all
+    }
+
+    fn brain_says(brain: &mut MemTransport, kind: &str, data: Value) {
+        brain
+            .send_text(encode(kind, Some("s_1"), 0.0, 9, &data))
+            .unwrap();
+    }
+
+    #[test]
+    fn the_recording_goes_out_in_pieces_then_its_end() {
+        let (_client, mut connection, mut brain) = session();
+        sent(&mut brain);
+        let pcm = vec![7u8; PIECE + 10];
+        send_speech(&mut connection, "s_1", 1.5, &pcm).unwrap();
+        let messages = sent(&mut brain);
+        let audio: Vec<_> = messages
+            .iter()
+            .filter_map(|m| match m {
+                Incoming::Binary(frame) => Some(media::decode(frame).unwrap()),
+                _ => None,
+            })
+            .map(|(kind, ts, seq, payload)| (kind, ts, seq, payload.len()))
+            .collect();
+        assert_eq!(
+            audio,
+            [
+                (MediaKind::AudioIn, 1.5, 0, PIECE),
+                (MediaKind::AudioIn, 1.5, 1, 10)
+            ]
+        );
+        let Some(Incoming::Text(end)) = messages.last() else {
+            panic!("no end: {messages:?}");
+        };
+        let end: Value = serde_json::from_str(end).unwrap();
+        assert_eq!(end["type"], "input.audio.end");
+        assert_eq!(end["session"], "s_1");
+    }
+
+    #[test]
+    fn what_the_brain_heard_comes_first_then_the_task_ends() {
+        let (mut client, mut connection, mut brain) = session();
+        brain_says(
+            &mut brain,
+            ev::TASK_UPDATED,
+            json!({"task_id": 1, "state": "running", "title": "open notepad"}),
+        );
+        brain_says(
+            &mut brain,
+            ev::TASK_UPDATED,
+            json!({"task_id": 1, "state": "done", "title": "open notepad"}),
+        );
+        let mut lines = Vec::new();
+        let outcome = run_spoken_task(
+            &mut client,
+            &mut connection,
+            "s_1",
+            &[0; 4],
+            Duration::from_secs(5),
+            |l| lines.push(l),
+        );
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(
+            lines.first().map(String::as_str),
+            Some("heard: open notepad")
+        );
+    }
+
+    #[test]
+    fn a_missing_key_ends_the_wait_too() {
+        let (mut client, mut connection, mut brain) = session();
+        brain_says(
+            &mut brain,
+            "error",
+            json!({"code": "missing_key", "message": "No key for the model"}),
+        );
+        let outcome = run_spoken_task(
+            &mut client,
+            &mut connection,
+            "s_1",
+            &[0; 4],
+            Duration::from_secs(5),
+            |_| {},
+        );
+        assert_eq!(outcome, Err("No key for the model".into()));
+    }
+
+    #[test]
+    fn no_speech_ends_the_wait_with_the_brains_words() {
+        let (mut client, mut connection, mut brain) = session();
+        brain_says(
+            &mut brain,
+            "error",
+            json!({"code": "audio", "message": "No speech heard"}),
+        );
+        let outcome = run_spoken_task(
+            &mut client,
+            &mut connection,
+            "s_1",
+            &[0; 4],
+            Duration::from_secs(5),
+            |_| {},
+        );
+        assert_eq!(outcome, Err("No speech heard".into()));
+    }
+}

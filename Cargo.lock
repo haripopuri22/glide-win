@@ -120,7 +120,9 @@ dependencies = [
 name = "glide-win"
 version = "0.0.1"
 dependencies = [
+ "freefall-client-core",
  "freefall-windows",
+ "serde_json",
  "windows",
 ]
 

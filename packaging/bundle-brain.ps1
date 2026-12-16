@@ -59,9 +59,11 @@ if (Test-Path -LiteralPath $Stage) { Remove-Item -LiteralPath $Stage -Recurse -F
 New-Item -ItemType Directory -Force -Path $Stage | Out-Null
 
 Write-Host "1/5 Freefall at the commit Cargo.toml pins"
-$Pin = Select-String -LiteralPath (Join-Path $Root "Cargo.toml") -Pattern '^rev = "([0-9a-f]{40})"$'
-if (@($Pin).Count -ne 1) { throw "expected one 40-character rev in Cargo.toml" }
-$Rev = $Pin.Matches[0].Groups[1].Value
+# Each Freefall crate names the commit; they must all name the same one.
+$Revs = @(Select-String -LiteralPath (Join-Path $Root "Cargo.toml") -Pattern '^rev = "([0-9a-f]{40})"$' |
+  ForEach-Object { $_.Matches[0].Groups[1].Value } | Sort-Object -Unique)
+if ($Revs.Count -ne 1) { throw "expected one 40-character Freefall commit in Cargo.toml, found $($Revs.Count)" }
+$Rev = $Revs[0]
 if (Test-Path -LiteralPath $Freefall) { Remove-Item -LiteralPath $Freefall -Recurse -Force }
 Invoke-Checked "git init" { git init -q $Freefall }
 Invoke-Checked "git fetch" { git -C $Freefall fetch -q --depth 1 https://github.com/walidboulanouar/freefall $Rev }
