@@ -118,7 +118,7 @@ dependencies = [
 
 [[package]]
 name = "glide-win"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "freefall-client-core",
  "freefall-windows",
