@@ -435,6 +435,10 @@ fn start_request(
         return false;
     }
     let (mode, app) = (selected_mode(mode_box), window_text(app_box));
+    if mode == TaskMode::Drive && !super::shell::drive_allowed(window) {
+        show_output(DRIVE_DECLINED);
+        return false;
+    }
     let request = match &brain {
         BrainStatus::Ready { url } => request(url, mode, &app).map_err(str::to_string),
         other => Err(other.menu_line()),
@@ -463,6 +467,8 @@ fn start_request(
         }
     }
 }
+
+const DRIVE_DECLINED: &str = "Drive is off: you said no. Pick it again to be asked again.";
 
 fn selected_mode(mode_box: HWND) -> TaskMode {
     // SAFETY: our own combo box.

@@ -17,9 +17,6 @@ const WITH_VALUE: [&str; 5] = ["--brain", "--text", "--mode", "--private", "--se
 pub const NEEDS_CONSENT: &str = "drive mode moves your mouse and types on your keyboard; \
      add --drive-consent to allow it for this task";
 
-pub const NEEDS_APP: &str =
-    "drive mode needs --private APP, so glide's keys and clicks reach only that app";
-
 pub fn parse(args: &[String]) -> Result<TaskOptions, String> {
     let (rest, drive, drive_consent) = take_drive(args);
     let mut client = runner::parse_args(&rest)?;
@@ -29,9 +26,6 @@ pub fn parse(args: &[String]) -> Result<TaskOptions, String> {
         (true, true) if client.fake => {
             return Err("drive mode runs on this computer only, not with --fake".into());
         }
-        // Keys go to the window in front, which at the start is the terminal
-        // glide runs in; Private mode refuses input outside the named app.
-        (true, true) if client.private.is_none() => return Err(NEEDS_APP.into()),
         (true, true) => client.mode = Mode::Drive,
         (false, false) => {}
     }
@@ -103,9 +97,12 @@ mod tests {
     }
 
     #[test]
-    fn drive_needs_one_app() {
-        let refused = parse(&words(&["--text", "hi", "--mode", "drive", CONSENT]));
-        assert_eq!(refused.err().as_deref(), Some(NEEDS_APP));
+    fn drive_can_use_the_whole_screen() {
+        // Several apps in one task; keys never reach a terminal in front
+        // (no_terminal_typing).
+        let options = parse(&words(&["--text", "hi", "--mode", "drive", CONSENT])).unwrap();
+        assert_eq!(options.client.mode, Mode::Drive);
+        assert!(options.client.private.is_none());
     }
 
     #[test]

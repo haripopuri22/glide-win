@@ -11,6 +11,7 @@ use freefall_client_core::transport::WsTransport;
 use freefall_client_core::{Client, ClientConfig};
 use freefall_windows::{CLIENT_NAME, disclosure, win};
 
+use super::no_terminal_typing::{NoTerminalTyping, terminal_in_front};
 use super::open_app;
 use super::options::TaskOptions;
 use super::owner::{OwnerProof, OwnerToken};
@@ -66,6 +67,10 @@ fn start(
     {
         let input = std::mem::replace(&mut backends.input, Box::new(NoInput));
         backends.input = Box::new(ShowingInput::new(input, overlay));
+    }
+    if a.mode == Mode::Drive && target.is_none() {
+        let input = std::mem::replace(&mut backends.input, Box::new(NoInput));
+        backends.input = Box::new(NoTerminalTyping::new(input, terminal_in_front));
     }
     let monitor = win::monitor::Monitor::start()?;
     let mut config = ClientConfig::new(CLIENT_NAME);

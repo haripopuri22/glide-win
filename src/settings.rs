@@ -13,6 +13,9 @@ pub struct Settings {
     /// Whether other agents (Claude Code through `glide mcp`) may work
     /// through glide: the tray then keeps an app session connected.
     pub agents: bool,
+    /// The user said yes, once, to Drive: glide may use their mouse and
+    /// keyboard when they pick Drive.
+    pub drive_allowed: bool,
 }
 
 impl Settings {
@@ -26,6 +29,7 @@ impl Settings {
                     settings.model = (!value.is_empty()).then(|| value.to_string());
                 }
                 Some(("agents", value)) => settings.agents = value.trim() == "on",
+                Some(("drive", value)) => settings.drive_allowed = value.trim() == "allowed",
                 _ => {}
             }
         }
@@ -40,6 +44,9 @@ impl Settings {
             .unwrap_or_default();
         if self.agents {
             text.push_str("agents=on\n");
+        }
+        if self.drive_allowed {
+            text.push_str("drive=allowed\n");
         }
         text
     }
@@ -103,6 +110,7 @@ mod tests {
         let settings = Settings {
             model: Some("fake:demo".into()),
             agents: true,
+            drive_allowed: true,
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);

@@ -24,12 +24,13 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, GetCursorPos, GetMessageW, IDI_APPLICATION, LoadIconW, MB_ICONERROR,
-    MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, MessageBoxW, PostMessageW,
-    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SW_SHOWNORMAL, SetForegroundWindow,
-    SetTimer, TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage,
-    WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_NULL,
-    WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
+    DispatchMessageW, GetCursorPos, GetMessageW, IDI_APPLICATION, IDYES, LoadIconW, MB_DEFBUTTON2,
+    MB_ICONERROR, MB_ICONWARNING, MB_YESNO, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
+    MF_STRING, MSG, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW,
+    RegisterWindowMessageW, SW_SHOWNORMAL, SetForegroundWindow, SetTimer, TPM_BOTTOMALIGN,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WM_APP,
+    WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_TIMER,
+    WNDCLASSW, WS_OVERLAPPED,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -659,4 +660,38 @@ fn show_error(message: &str) {
     let text = HSTRING::from(message);
     // SAFETY: a modal message box with valid strings.
     unsafe { MessageBoxW(None, &text, w!("glide"), MB_ICONERROR) };
+}
+
+const DRIVE_QUESTION: &str = "Drive lets glide use your own mouse and keyboard, in any app, \
+to do what you ask.\n\n\
+While it works, keep your hands off them. Press Esc twice to stop it at any time. \
+It can click and type anything you could, so check what you ask for.\n\n\
+Allow Drive? You are asked once; it stays allowed until you remove drive=allowed from settings.txt.";
+
+/// Whether the user allows Drive: asked once, the yes is kept.
+pub fn drive_allowed(owner: HWND) -> bool {
+    let file = settings_file();
+    let mut settings = Settings::load(&file);
+    if settings.drive_allowed {
+        return true;
+    }
+    // SAFETY: a modal box owned by the popover; the strings live through it.
+    let answer = unsafe {
+        MessageBoxW(
+            Some(owner),
+            &HSTRING::from(DRIVE_QUESTION),
+            w!("glide: allow Drive?"),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+        )
+    };
+    if answer != IDYES {
+        return false;
+    }
+    settings.drive_allowed = true;
+    if let Err(e) = settings.save(&file) {
+        show_error(&format!(
+            "Drive is allowed for now, but glide could not save that: {e}"
+        ));
+    }
+    true
 }

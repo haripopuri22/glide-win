@@ -4,6 +4,7 @@
 
 #[cfg(windows)]
 pub mod desktop;
+pub mod no_terminal_typing;
 pub mod open_app;
 pub mod options;
 pub mod owner;
