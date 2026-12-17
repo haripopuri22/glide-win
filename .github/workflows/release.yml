@@ -1,0 +1,43 @@
+name: release
+
+# Push a tag such as v0.1.0 to publish a release with the bundle and its
+# SHA256SUMS, which packaging/install.ps1 downloads from releases/latest
+# (GitHub's latest skips pre-releases, so these are full releases).
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Bundle
+        shell: pwsh
+        run: ./packaging/bundle-brain.ps1 -HostPython python
+      - name: Checksums
+        shell: pwsh
+        working-directory: packaging/out
+        run: |
+          $hash = (Get-FileHash glide-windows-x64.zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  glide-windows-x64.zip" | Out-File SHA256SUMS -Encoding ascii
+          Get-Content SHA256SUMS
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # Through the environment, never pasted into the script.
+          TAG: ${{ github.ref_name }}
+        run: >
+          gh release create $env:TAG
+          packaging/out/glide-windows-x64.zip packaging/out/SHA256SUMS
+          --generate-notes
+          --title "glide $env:TAG (early; unofficial Windows app for Freefall)"
