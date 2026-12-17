@@ -489,20 +489,25 @@ fn start_task(
 ) -> Result<TaskProcess, String> {
     let sender = Mutex::new(sender);
     let window_id = window.0 as isize;
-    TaskProcess::start(&super::glide_exe(), &request.arguments(), move |event| {
-        if let Ok(sender) = sender.lock() {
-            let _ = sender.send(event);
-        }
-        // SAFETY: posting to a window owned by another thread is allowed.
-        let _ = unsafe {
-            PostMessageW(
-                Some(HWND(window_id as *mut _)),
-                WM_TASK,
-                WPARAM(0),
-                LPARAM(0),
-            )
-        };
-    })
+    TaskProcess::start(
+        &super::glide_exe(),
+        &request.arguments(),
+        &super::owner_environment(),
+        move |event| {
+            if let Ok(sender) = sender.lock() {
+                let _ = sender.send(event);
+            }
+            // SAFETY: posting to a window owned by another thread is allowed.
+            let _ = unsafe {
+                PostMessageW(
+                    Some(HWND(window_id as *mut _)),
+                    WM_TASK,
+                    WPARAM(0),
+                    LPARAM(0),
+                )
+            };
+        },
+    )
     .map_err(|e| format!("cannot start glide.exe: {e}"))
 }
 

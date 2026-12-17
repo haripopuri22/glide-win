@@ -17,6 +17,27 @@ pub mod task_process;
 pub use shell::run;
 pub use status::{BrainStatus, failure_message};
 
+/// The token this tray's brain is started with, made once per tray run;
+/// None if Windows gave no randomness, and the brain then runs unowned (no
+/// Drive). See `session::owner`.
+#[cfg(windows)]
+fn owner_token() -> Option<&'static crate::session::owner::OwnerToken> {
+    static TOKEN: std::sync::OnceLock<Option<crate::session::owner::OwnerToken>> =
+        std::sync::OnceLock::new();
+    TOKEN
+        .get_or_init(|| crate::session::owner::OwnerToken::generate().ok())
+        .as_ref()
+}
+
+/// The environment the tray's glide processes get: the owner token, so
+/// their sessions can prove they are glide's.
+#[cfg(windows)]
+fn owner_environment() -> Vec<(&'static str, &'static str)> {
+    owner_token()
+        .map(|token| vec![(crate::session::owner::TOKEN_ENV, token.secret())])
+        .unwrap_or_default()
+}
+
 /// `glide.exe`, next to this program (the tray is `glide-tray.exe`).
 #[cfg(windows)]
 fn glide_exe() -> std::path::PathBuf {

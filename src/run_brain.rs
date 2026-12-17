@@ -11,6 +11,7 @@ use crate::brain::{
     loopback_port_preferring,
 };
 use crate::model::{BrainModels, FreefallConfig, Model, has_key_in_environment};
+use crate::session::owner::OwnerToken;
 use crate::settings::{Settings, settings_file};
 
 /// Python's imports on a cold start can take several seconds.
@@ -23,7 +24,10 @@ pub fn run(python: Option<PathBuf>, model: Option<String>) -> i32 {
         .planner
         .as_deref()
         .unwrap_or("Freefall's configured model");
-    match start(python, &models, free_loopback_port()) {
+    // A token from the environment makes this brain serve only glide
+    // sessions that carry it, as the tray's does (for tests and scripts).
+    let owner = OwnerToken::from_environment();
+    match start(python, &models, free_loopback_port(), owner.as_ref()) {
         Ok(mut brain) => {
             let url = brain.endpoint().session_url();
             println!("brain listening at {url} with {planner} (Ctrl+C stops it)");
@@ -68,8 +72,11 @@ fn picked_model() -> Option<&'static Model> {
 /// The tray's brain: on glide's own port when it is free, and announced to
 /// `glide mcp` until it ends. A `glide brain` from a terminal is neither, so
 /// it never takes the tray's place.
-pub fn start_for_tray(models: &BrainModels) -> Result<BrainProcess, String> {
-    let mut brain = start(None, models, loopback_port_preferring(GLIDE_PORT))?;
+pub fn start_for_tray(
+    models: &BrainModels,
+    owner: Option<&OwnerToken>,
+) -> Result<BrainProcess, String> {
+    let mut brain = start(None, models, loopback_port_preferring(GLIDE_PORT), owner)?;
     // Without it only `glide mcp` misses this brain; the brain still runs.
     if let Err(e) = brain.announce(&announce_file()) {
         eprintln!("cannot announce the brain to glide mcp: {e}");
@@ -81,6 +88,7 @@ pub fn start(
     python: Option<PathBuf>,
     models: &BrainModels,
     port: io::Result<u16>,
+    owner: Option<&OwnerToken>,
 ) -> Result<BrainProcess, String> {
     let python = match python {
         Some(path) => path,
@@ -88,7 +96,7 @@ pub fn start(
     };
     let port = port.map_err(|e| format!("no free loopback port: {e}"))?;
     let launch = Launch::freefall_serve(&python, Endpoint { port }, models, &log_file());
-    BrainProcess::start(&launch, START_TIMEOUT).map_err(|e| e.to_string())
+    BrainProcess::start(&launch, START_TIMEOUT, owner).map_err(|e| e.to_string())
 }
 
 /// `%LOCALAPPDATA%\glide\brain.port`: the running brain's port.

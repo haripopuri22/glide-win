@@ -11,6 +11,7 @@ use freefall_client_core::transport::WsTransport;
 use freefall_client_core::{Client, ClientConfig};
 use freefall_windows::{CLIENT_NAME, disclosure, win};
 
+use super::owner::{OwnerProof, OwnerToken};
 use super::task::{Ask, Shared, run_task, stay_connected};
 use crate::overlay::{Overlay, ShowingInput};
 
@@ -33,7 +34,7 @@ pub fn stay(a: &Args, mut output: impl FnMut(String)) -> Result<(), String> {
     stay_connected(&mut client, FRAME_EVERY, || true, output)
 }
 
-type Connection = Shared<WsTransport>;
+type Connection = Shared<OwnerProof<WsTransport>>;
 
 /// A started session with a first frame sent: the client, its connection,
 /// and the session id.
@@ -69,7 +70,8 @@ fn start(
             name: name.clone(),
         };
     }
-    let connection = Shared::new(WsTransport::connect(&a.brain, CONNECT)?);
+    let transport = WsTransport::connect(&a.brain, CONNECT)?;
+    let connection = Shared::new(OwnerProof::new(transport, OwnerToken::from_environment()));
     let mut client = Client::new(config, connection.clone(), backends);
     // The session owns the monitor; its hooks come off when the session ends.
     client.set_user_monitor(Box::new(move || monitor.drain()));

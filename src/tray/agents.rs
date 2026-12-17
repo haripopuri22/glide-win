@@ -32,7 +32,8 @@ impl AgentSession {
             .args(arguments(brain_url))
             .stdin(Stdio::null())
             .stdout(output)
-            .stderr(errors);
+            .stderr(errors)
+            .envs(super::owner_environment());
         without_console_window(&mut command);
         Ok(Self {
             child: command.spawn()?,

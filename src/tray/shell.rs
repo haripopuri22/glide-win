@@ -160,7 +160,7 @@ fn start_brain_in_background(
     // A window handle is a plain number that any thread may post to.
     let window_id = window.0 as isize;
     thread::spawn(move || {
-        let _ = sender.send(run_brain::start_for_tray(&models));
+        let _ = sender.send(run_brain::start_for_tray(&models, super::owner_token()));
         let window = HWND(window_id as *mut _);
         // SAFETY: posting to a window owned by another thread is allowed;
         // if the window is gone, the post fails and nothing happens.
