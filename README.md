@@ -28,7 +28,8 @@ irm https://raw.githubusercontent.com/haripopuri22/glide-win/main/packaging/inst
 ```
 
 It checks the download against the release's `SHA256SUMS` before installing
-anything. **[The install guide](docs/install-windows.md)** covers the zip,
+anything (that catches a broken download, not a replaced release; glide is not
+code-signed yet). **[The install guide](docs/install-windows.md)** covers the zip,
 building from source, the first open of an unsigned app, keys, permissions,
 Claude Code and uninstalling.
 
