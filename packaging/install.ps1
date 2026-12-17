@@ -153,8 +153,13 @@
     if (-not $env:GLIDE_NO_SHORTCUT) { Add-StartMenuShortcut $Tray }
     Say ""
     Say "glide is installed in $Dir"
-    Say "  - Its icon is in the tray, by the clock. Click it to type a task, or hold Ctrl+Space to talk."
+    if ($env:GLIDE_NO_OPEN) {
+        Say "  - Start it with $Tray; its icon goes in the tray, by the clock."
+    } else {
+        Say "  - Its icon is in the tray, by the clock. Click it to type a task, or hold Ctrl+Space to talk."
+    }
     Say "  - No model key yet? Pick Model > Demo in the tray menu for a scripted dry run."
     Say "  - For Claude Code:  claude mcp add glide -- `"$Dir\glide.exe`" mcp"
+    Say "  - Something not working?  & `"$Dir\glide.exe`" doctor"
     if (-not $env:GLIDE_NO_OPEN) { Start-Process -FilePath $Tray }
 }
