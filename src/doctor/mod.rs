@@ -9,6 +9,7 @@ mod system;
 use std::path::PathBuf;
 
 use crate::model::{FreefallConfig, MODELS, Model};
+use crate::tray::state::TrayState;
 
 /// The oldest Windows glide runs on: Windows 10 version 2004.
 const OLDEST_BUILD: u32 = 19041;
@@ -114,6 +115,22 @@ impl Facts {
     }
 }
 
+/// Where a name is set, as the running tray sees it. A tray that wrote
+/// down the names it started with is believed: a name it lists is its own,
+/// even one set only in the terminal that started it; one it does not list
+/// but the user's environment now has was set after it started. An older
+/// tray that wrote nothing is taken at the registry's word.
+pub fn as_the_tray_sees(place: KeyPlace, name: &str, tray: Option<&TrayState>) -> KeyPlace {
+    let Some(tray) = tray else {
+        return place;
+    };
+    match place {
+        _ if tray.keys.iter().any(|k| k == name) => KeyPlace::ForTheTray,
+        KeyPlace::ForTheTray => KeyPlace::SinceGlideStarted,
+        other => other,
+    }
+}
+
 /// Every key name glide's models read, once each.
 pub fn key_names() -> Vec<&'static str> {
     let mut names: Vec<&'static str> = Vec::new();
@@ -122,6 +139,14 @@ pub fn key_names() -> Vec<&'static str> {
             names.push(name);
         }
     }
+    names
+}
+
+/// The names the tray records at start: the model keys, and Freefall's
+/// own model choice.
+pub fn tracked_names() -> Vec<&'static str> {
+    let mut names = key_names();
+    names.extend(["FREEFALL_PROVIDER", "FREEFALL_DECIDER"]);
     names
 }
 
@@ -506,6 +531,39 @@ mod tests {
         assert_eq!(found[3].fix.as_deref(), Some(RESTART_FIX));
         let text = render("glide 1.0.0", &found);
         assert_eq!(text.matches(RESTART_FIX).count(), 1, "said once: {text}");
+    }
+
+    #[test]
+    fn the_running_trays_record_decides_where_a_key_is_its_own() {
+        let tray = TrayState {
+            talk_key_held: true,
+            keys: vec!["OPENAI_API_KEY".into()],
+        };
+        let sees = |place, name| as_the_tray_sees(place, name, Some(&tray));
+        assert_eq!(
+            sees(KeyPlace::Nowhere, "OPENAI_API_KEY"),
+            KeyPlace::ForTheTray,
+            "set in the terminal that started the tray"
+        );
+        assert_eq!(
+            sees(KeyPlace::ForTheTray, "GEMINI_API_KEY"),
+            KeyPlace::SinceGlideStarted
+        );
+        assert_eq!(
+            sees(KeyPlace::ThisTerminalOnly, "GEMINI_API_KEY"),
+            KeyPlace::ThisTerminalOnly
+        );
+        assert_eq!(
+            as_the_tray_sees(KeyPlace::ForTheTray, "GEMINI_API_KEY", None),
+            KeyPlace::ForTheTray,
+            "an older tray wrote nothing"
+        );
+    }
+
+    #[test]
+    fn the_tray_records_freefalls_own_model_choice_too() {
+        let names = tracked_names();
+        assert!(names.contains(&"FREEFALL_PROVIDER") && names.contains(&"FREEFALL_DECIDER"));
     }
 
     #[test]

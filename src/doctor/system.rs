@@ -12,7 +12,7 @@ use windows::Win32::System::Registry::{
 };
 use windows::core::HSTRING;
 
-use super::{Facts, KeyPlace, TalkKey, key_names};
+use super::{Facts, KeyPlace, TalkKey, as_the_tray_sees, key_names};
 use crate::brain::announced_port;
 use crate::model::{FreefallConfig, has_key_in_environment};
 use crate::run_brain::{announce_file, find_python, python_candidates};
@@ -56,18 +56,6 @@ fn key_place(name: &str) -> KeyPlace {
         (true, _) => KeyPlace::ForTheTray,
         (false, true) => KeyPlace::ThisTerminalOnly,
         (false, false) => KeyPlace::Nowhere,
-    }
-}
-
-/// A key set for the user that the running tray did not start with is the
-/// tray's only once it starts again. An older tray that wrote no state is
-/// taken at the registry's word.
-fn as_the_tray_sees(place: KeyPlace, name: &str, tray: Option<&TrayState>) -> KeyPlace {
-    match (place, tray) {
-        (KeyPlace::ForTheTray, Some(tray)) if !tray.keys.iter().any(|k| k == name) => {
-            KeyPlace::SinceGlideStarted
-        }
-        _ => place,
     }
 }
 
@@ -179,8 +167,9 @@ fn microphone_found() -> bool {
 }
 
 /// Whether glide's tray runs in this sign-in session: its mutex exists.
+/// A mutex doctor may not open (a tray run as administrator) still exists.
 fn tray_running() -> bool {
-    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::Foundation::{CloseHandle, E_ACCESSDENIED};
     use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_ACCESS_RIGHTS};
     /// The standard right to wait on an object: enough to open it.
     const SYNCHRONIZE: SYNCHRONIZATION_ACCESS_RIGHTS = SYNCHRONIZATION_ACCESS_RIGHTS(0x0010_0000);
@@ -191,7 +180,7 @@ fn tray_running() -> bool {
                 let _ = CloseHandle(handle);
                 true
             }
-            Err(_) => false,
+            Err(e) => e.code() == E_ACCESSDENIED,
         }
     }
 }

@@ -95,6 +95,9 @@ pub fn run() -> i32 {
         show_error("glide is already running: its icon is in the tray, by the clock.");
         return 0;
     };
+    // An earlier run's record is not this run's: doctor reads none until
+    // this run writes its own.
+    super::state::forget();
     match open() {
         Ok(()) => {
             pump_messages();
@@ -133,7 +136,7 @@ fn open() -> Result<(), String> {
     let registered = talk_key::register(window);
     TrayState {
         talk_key_held: registered.is_ok(),
-        keys: crate::doctor::key_names()
+        keys: crate::doctor::tracked_names()
             .into_iter()
             .filter(|name| crate::model::has_key_in_environment(name))
             .map(str::to_string)

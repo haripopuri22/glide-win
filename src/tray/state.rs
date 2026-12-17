@@ -53,6 +53,11 @@ impl TrayState {
     }
 }
 
+/// Remove an earlier run's record.
+pub fn forget() {
+    let _ = std::fs::remove_file(file());
+}
+
 /// `%LOCALAPPDATA%\glide\tray-state.txt`.
 pub fn file() -> PathBuf {
     crate::data_folder().join("tray-state.txt")

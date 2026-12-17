@@ -7,9 +7,9 @@ mod agents;
 mod popover;
 #[cfg(windows)]
 mod shell;
-#[cfg(windows)]
 pub mod state;
 mod status;
+#[cfg(windows)]
 mod talk_key;
 pub mod task;
 pub mod task_process;
