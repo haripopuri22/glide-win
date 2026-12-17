@@ -19,6 +19,7 @@ use freefall_client_core::lines::Button;
 use freefall_client_core::plan::PlannedEvent;
 use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::Mode;
+use std::sync::{Arc, Mutex};
 
 /// A message for the control: what Windows would send it for these keys.
 #[derive(Debug, Clone, PartialEq)]
@@ -175,6 +176,22 @@ fn is_typing(event: &PlannedEvent) -> bool {
     )
 }
 
+/// A batch's keys and pauses, when it holds nothing else but pointer moves.
+/// In Background the pointer never moves, so a move in a typing batch
+/// changes nothing: the keys still go to the control last clicked, which is
+/// the focus glide reports.
+fn typing_only(events: &[PlannedEvent]) -> Option<Vec<PlannedEvent>> {
+    let keys: Vec<PlannedEvent> = events
+        .iter()
+        .filter(|e| !matches!(e, PlannedEvent::MouseMove { .. }))
+        .cloned()
+        .collect();
+    let only_keys = keys
+        .iter()
+        .all(|e| is_typing(e) || matches!(e, PlannedEvent::Sleep { .. }));
+    (only_keys && keys.iter().any(is_typing)).then_some(keys)
+}
+
 /// Where the task last pressed the mouse, after these events.
 fn last_click(events: &[PlannedEvent], before: Option<(f64, f64)>) -> Option<(f64, f64)> {
     let mut at = None;
@@ -199,11 +216,26 @@ pub trait Control {
     ) -> Result<(), String>;
 }
 
+/// Where the task last clicked, shared with the focus report: Background's
+/// typing goes to the control there.
+#[derive(Clone, Default)]
+pub struct LastClick(Arc<Mutex<Option<(f64, f64)>>>);
+
+impl LastClick {
+    pub fn get(&self) -> Option<(f64, f64)> {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn set(&self, at: Option<(f64, f64)>) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = at;
+    }
+}
+
 /// The input backend, typing in Background into the control last clicked.
 pub struct BackgroundTyping<C> {
     inner: Box<dyn Input>,
     control: C,
-    clicked: Option<(f64, f64)>,
+    clicked: LastClick,
 }
 
 impl<C: Control> BackgroundTyping<C> {
@@ -211,8 +243,13 @@ impl<C: Control> BackgroundTyping<C> {
         Self {
             inner,
             control,
-            clicked: None,
+            clicked: LastClick::default(),
         }
+    }
+
+    /// Where typing goes next, for the focus report.
+    pub fn last_click(&self) -> LastClick {
+        self.clicked.clone()
     }
 
     fn type_into_clicked(
@@ -243,26 +280,23 @@ impl<C: Control> Input for BackgroundTyping<C> {
         mode: Mode,
         target: Option<TargetBinding>,
     ) -> Result<&'static str, String> {
-        let typing_only = !events.is_empty()
-            && events
-                .iter()
-                .all(|e| is_typing(e) || matches!(e, PlannedEvent::Sleep { .. }));
+        let typing = typing_only(events);
         if let (Mode::Background, Some(target)) = (mode, target) {
             if let Some((at, buttons)) = click(events) {
                 self.control.send(target, at, &buttons)?;
-                self.clicked = Some(at);
+                self.clicked.set(Some(at));
                 return Ok("background-control");
             }
             if let Some((at, turns)) = scroll(events) {
                 self.control.send(target, at, &turns)?;
                 return Ok("background-control");
             }
-            if let (Some(at), true) = (self.clicked, typing_only) {
-                return self.type_into_clicked(events, target, at);
+            if let (Some(at), Some(keys)) = (self.clicked.get(), typing) {
+                return self.type_into_clicked(&keys, target, at);
             }
         }
         let posted = self.inner.post(events, mode, target)?;
-        self.clicked = last_click(events, self.clicked);
+        self.clicked.set(last_click(events, self.clicked.get()));
         Ok(posted)
     }
 
@@ -279,6 +313,60 @@ impl<C: Control> Input for BackgroundTyping<C> {
     }
 }
 
+/// The bound app's deepest child window under a screen point, with the
+/// point in its client coordinates: the control Background input reaches.
+#[cfg(windows)]
+pub fn control_at(
+    target: TargetBinding,
+    (x, y): (f64, f64),
+) -> Result<
+    (
+        windows::Win32::Foundation::HWND,
+        windows::Win32::Foundation::POINT,
+    ),
+    String,
+> {
+    use freefall_windows::win::probe;
+    use freefall_windows::winlist;
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::ScreenToClient;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx,
+    };
+
+    let top = winlist::paint_order(&probe::windows(), target)
+        .into_iter()
+        .rev()
+        .find(|(_, [left, top, width, height])| {
+            x >= *left && y >= *top && x < left + width && y < top + height
+        })
+        .map(|(h, _)| probe::hwnd(h))
+        .ok_or("off_target_window: the clicked point is not in the app")?;
+    // SAFETY: plain queries on windows of the bound app.
+    unsafe {
+        let mut control = top;
+        let mut inside: POINT;
+        loop {
+            let mut point = POINT {
+                x: x as i32,
+                y: y as i32,
+            };
+            let _ = ScreenToClient(control, &mut point);
+            inside = point;
+            let child =
+                ChildWindowFromPointEx(control, point, CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT);
+            if child.0.is_null() || child == control {
+                break;
+            }
+            control = child;
+        }
+        if probe::pid_of(control) != target.pid {
+            return Err("off_target_window".into());
+        }
+        Ok((control, inside))
+    }
+}
+
 /// The real control: the target's deepest child window under the point.
 #[cfg(windows)]
 pub struct WindowControl;
@@ -291,48 +379,18 @@ impl Control for WindowControl {
         at: (f64, f64),
         messages: &[Message],
     ) -> Result<(), String> {
-        use freefall_windows::win::probe;
-        use freefall_windows::winlist;
-        use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
-        use windows::Win32::Graphics::Gdi::ScreenToClient;
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
         use windows::Win32::UI::WindowsAndMessaging::{
-            CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx, PostMessageW, WM_CHAR,
-            WM_COPY, WM_CUT, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL,
-            WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PASTE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_UNDO,
+            PostMessageW, WM_CHAR, WM_COPY, WM_CUT, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
+            WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PASTE, WM_RBUTTONDOWN,
+            WM_RBUTTONUP, WM_UNDO,
         };
 
         const EM_SETSEL: u32 = 0x00B1;
-        let windows = probe::windows();
         let (x, y) = at;
-        let top = winlist::paint_order(&windows, target)
-            .into_iter()
-            .rev()
-            .find(|(_, [left, top, width, height])| {
-                x >= *left && y >= *top && x < left + width && y < top + height
-            })
-            .map(|(h, _)| probe::hwnd(h))
-            .ok_or("off_target_window: the clicked point is not in the app")?;
-        // SAFETY: plain queries and posts to windows of the bound app.
+        let (control, inside) = control_at(target, at)?;
+        // SAFETY: posts to a control of the bound app.
         unsafe {
-            let mut control: HWND = top;
-            let mut inside: POINT;
-            loop {
-                let mut point = POINT {
-                    x: x as i32,
-                    y: y as i32,
-                };
-                let _ = ScreenToClient(control, &mut point);
-                inside = point;
-                let child =
-                    ChildWindowFromPointEx(control, point, CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT);
-                if child.0.is_null() || child == control {
-                    break;
-                }
-                control = child;
-            }
-            if probe::pid_of(control) != target.pid {
-                return Err("off_target_window".into());
-            }
             let post = |msg: u32, w: usize, l: isize| {
                 PostMessageW(Some(control), msg, WPARAM(w), LPARAM(l))
                     .map_err(|e| format!("post: {}", e.message()))
@@ -534,6 +592,27 @@ mod tests {
         assert_eq!(passed.get(), 0);
         let typed_ok = vec![Message::Char('o' as u16), Message::Char('k' as u16)];
         assert_eq!(log.borrow()[1], ((40.0, 50.0), typed_ok));
+    }
+
+    #[test]
+    fn a_pointer_move_in_a_typing_batch_does_not_send_its_keys_elsewhere() {
+        let sent = Sent::default();
+        let log = sent.0.clone();
+        let passed = std::rc::Rc::new(std::cell::Cell::new(0));
+        let mut input = BackgroundTyping::new(Box::new(Passed(passed.clone())), sent);
+        input
+            .post(&click_at(40.0, 50.0), Mode::Background, Some(target()))
+            .unwrap();
+        let typed = [
+            PlannedEvent::MouseMove { x: 90.0, y: 90.0 },
+            PlannedEvent::Unicode { text: "a b".into() },
+        ];
+        assert_eq!(
+            input.post(&typed, Mode::Background, Some(target())),
+            Ok("background-control")
+        );
+        assert_eq!(passed.get(), 0);
+        assert_eq!(log.borrow()[1].0, (40.0, 50.0));
     }
 
     #[test]

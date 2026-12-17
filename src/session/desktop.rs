@@ -87,9 +87,12 @@ fn start(
     ));
     // Multitask: Background typing reaches the control it clicked, while
     // the user keeps working in another app.
+    let mut background_click = None;
     if a.mode == Mode::Background && target.is_some() {
         let input = std::mem::replace(&mut backends.input, Box::new(NoInput));
-        backends.input = Box::new(BackgroundTyping::new(input, WindowControl));
+        let typing = BackgroundTyping::new(input, WindowControl);
+        background_click = Some(typing.last_click());
+        backends.input = Box::new(typing);
     }
     // Only modes that act post input; a missing overlay never stops a task.
     if a.mode != Mode::DryRun
@@ -132,7 +135,14 @@ fn start(
         asked.clone(),
     ));
     let mut client = Client::new(config, connection.clone(), backends);
-    client.set_focus_reader(Box::new(super::focus::focused));
+    // The focus the gate is told of is where the keys go: in Background, the
+    // control last clicked.
+    match background_click {
+        Some(clicked) => client.set_focus_reader(Box::new(move |target| {
+            super::focus::clicked_control(target, clicked.get())
+        })),
+        None => client.set_focus_reader(Box::new(super::focus::focused)),
+    }
     // The session owns the monitor; its hooks come off when the session ends.
     if matches!(a.mode, Mode::Background | Mode::Drive) {
         let in_front = a.mode == Mode::Drive;
