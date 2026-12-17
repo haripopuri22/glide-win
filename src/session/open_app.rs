@@ -154,21 +154,30 @@ pub fn start_menu_shortcut(name: &str, folders: &[PathBuf]) -> Option<PathBuf> {
     for folder in folders {
         collect_shortcuts(folder, 0, &mut shortcuts);
     }
-    let stem = |p: &PathBuf| {
-        p.file_stem()
-            .map(|s| s.to_string_lossy().to_lowercase())
-            .unwrap_or_default()
-    };
-    shortcuts
+    let stems: Vec<String> = shortcuts
         .iter()
-        .find(|p| stem(p) == want)
-        .or_else(|| {
-            shortcuts
-                .iter()
-                .filter(|p| stem(p).contains(&want))
-                .min_by_key(|p| stem(p).len())
+        .map(|p| {
+            p.file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default()
         })
-        .cloned()
+        .collect();
+    best_match(name, &stems).map(|i| shortcuts[i].clone())
+}
+
+/// Which of `names` is `name`: the one equal to it, else the shortest one
+/// that contains it, ignoring case.
+pub fn best_match(name: &str, names: &[String]) -> Option<usize> {
+    let want = name.trim().to_lowercase();
+    if want.is_empty() {
+        return None;
+    }
+    let lower: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
+    lower.iter().position(|n| *n == want).or_else(|| {
+        (0..lower.len())
+            .filter(|&i| lower[i].contains(&want))
+            .min_by_key(|&i| lower[i].len())
+    })
 }
 
 fn collect_shortcuts(folder: &Path, depth: usize, found: &mut Vec<PathBuf>) {
@@ -310,11 +319,80 @@ mod windows_impl {
         if let Some(path) = super::resolve(program, &places()) {
             return open(&path, in_front);
         }
-        let shortcut =
-            super::start_menu_shortcut(name, &start_menu_folders()).ok_or_else(|| {
-                format!("bad_command: no app named {name:?} found; open it from Start instead")
-            })?;
-        open_shortcut(&shortcut)
+        if let Some(shortcut) = super::start_menu_shortcut(name, &start_menu_folders()) {
+            return shell_open(shortcut.into_os_string());
+        }
+        // Store apps (Clock, Weather, ...) have no shortcut file: they are
+        // in the Start menu's app list only.
+        let apps = on_shell_thread(start_menu_apps)?;
+        let names: Vec<String> = apps.iter().map(|(name, _)| name.clone()).collect();
+        let found = super::best_match(name, &names).ok_or_else(|| {
+            format!("bad_command: no app named {name:?} found; open it from Start instead")
+        })?;
+        shell_open(format!(r"shell:AppsFolder\{}", apps[found].1).into())
+    }
+
+    /// The Start menu's apps: each one's name and the id it opens by.
+    fn start_menu_apps() -> Result<Vec<(String, String)>, String> {
+        use windows::Win32::System::Com::CoTaskMemFree;
+        use windows::Win32::UI::Shell::{
+            BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, KF_FLAG_DEFAULT,
+            SHGetKnownFolderItem, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
+        };
+        let text = |item: &IShellItem, kind| -> Option<String> {
+            // SAFETY: the returned string is ours to free, once.
+            unsafe {
+                let raw = item.GetDisplayName(kind).ok()?;
+                let value = raw.to_string().ok();
+                CoTaskMemFree(Some(raw.0 as *const _));
+                value
+            }
+        };
+        // SAFETY: COM calls on a thread set up for the shell (on_shell_thread).
+        unsafe {
+            let folder: IShellItem =
+                SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None)
+                    .map_err(|e| e.message())?;
+            let items: IEnumShellItems = folder
+                .BindToHandler(None, &BHID_EnumItems)
+                .map_err(|e| e.message())?;
+            let mut apps = Vec::new();
+            loop {
+                let mut one = [None];
+                if items.Next(&mut one, None).is_err() {
+                    break;
+                }
+                let Some(item) = one[0].take() else { break };
+                if let (Some(name), Some(id)) = (
+                    text(&item, SIGDN_NORMALDISPLAY),
+                    text(&item, SIGDN_PARENTRELATIVEPARSING),
+                ) {
+                    apps.push((name, id));
+                }
+            }
+            Ok(apps)
+        }
+    }
+
+    /// Run `work` on a thread of its own set up for the shell (its COM
+    /// calls need a single-threaded apartment).
+    fn on_shell_thread<R: Send + 'static>(
+        work: impl FnOnce() -> Result<R, String> + Send + 'static,
+    ) -> Result<R, String> {
+        std::thread::spawn(move || {
+            use windows::Win32::System::Com::{
+                COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+            };
+            // SAFETY: COM set up and torn down on this thread.
+            let _ =
+                unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+            let result = work();
+            // SAFETY: as above.
+            unsafe { CoUninitialize() };
+            result
+        })
+        .join()
+        .map_err(|_| "the launcher thread failed".to_string())?
     }
 
     fn start_menu_folders() -> Vec<PathBuf> {
@@ -325,39 +403,27 @@ mod windows_impl {
             .collect()
     }
 
-    /// Start a Start menu shortcut as Explorer would, on a thread of its own
-    /// set up for the shell (ShellExecuteEx needs a single-threaded one).
-    fn open_shortcut(shortcut: &Path) -> Result<(), String> {
-        let owned = shortcut.to_path_buf();
-        std::thread::spawn(move || {
-            use windows::Win32::System::Com::{
-                COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
-            };
+    /// Open `file` (a shortcut, or a `shell:AppsFolder` id) as Explorer would.
+    fn shell_open(file: std::ffi::OsString) -> Result<(), String> {
+        let shown = file.to_string_lossy().into_owned();
+        on_shell_thread(move || {
             use windows::Win32::UI::Shell::{
                 SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
             };
             use windows::core::{PCWSTR, w};
-            let file = HSTRING::from(owned.as_os_str());
-            // SAFETY: COM set up and torn down on this thread; `info` and
-            // the strings it points to outlive the call.
-            unsafe {
-                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-                let mut info = SHELLEXECUTEINFOW {
-                    cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-                    fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
-                    lpVerb: w!("open"),
-                    lpFile: PCWSTR(file.as_ptr()),
-                    nShow: SW_SHOWNORMAL.0,
-                    ..Default::default()
-                };
-                let started = ShellExecuteExW(&mut info).map_err(|e| e.message());
-                CoUninitialize();
-                started
-            }
+            let file = HSTRING::from(file.as_os_str());
+            let mut info = SHELLEXECUTEINFOW {
+                cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+                fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
+                lpVerb: w!("open"),
+                lpFile: PCWSTR(file.as_ptr()),
+                nShow: SW_SHOWNORMAL.0,
+                ..Default::default()
+            };
+            // SAFETY: `info` and the strings it points to outlive the call.
+            unsafe { ShellExecuteExW(&mut info) }.map_err(|e| e.message())
         })
-        .join()
-        .map_err(|_| "the launcher thread failed".to_string())?
-        .map_err(|e| format!("could not open {}: {e}", shortcut.display()))
+        .map_err(|e| format!("could not open {shown}: {e}"))
     }
 
     pub fn places() -> Places {
@@ -550,6 +616,24 @@ mod tests {
         let folder = folder_with("relative", "other.exe");
         assert_eq!(resolve("planted", &places_in(&folder)), None);
         assert_eq!(resolve(r"sub\notes", &places_in(&folder)), None);
+    }
+
+    #[test]
+    fn an_app_is_matched_by_its_whole_name_first_then_the_shortest_containing_it() {
+        let names: Vec<String> = [
+            "Clock",
+            "Alarms & Clock",
+            "Weather",
+            "Microsoft Weather Pro",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(best_match("clock", &names), Some(0));
+        assert_eq!(best_match("weather", &names), Some(2));
+        assert_eq!(best_match("alarms", &names), Some(1));
+        assert_eq!(best_match("pro", &names), Some(3));
+        assert_eq!(best_match("mail", &names), None);
+        assert_eq!(best_match("  ", &names), None);
     }
 
     #[test]

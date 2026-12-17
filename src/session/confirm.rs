@@ -108,8 +108,8 @@ pub fn ignore_answer_clicks<E>(
 pub fn ask_in_a_box(summary: &str, countdown: Duration) -> bool {
     use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO,
-        MessageBoxW, PostMessageW, WM_CLOSE,
+        FindWindowW, GetForegroundWindow, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND,
+        MB_TOPMOST, MB_YESNO, MessageBoxW, PostMessageW, SetForegroundWindow, WM_CLOSE,
     };
     use windows::core::HSTRING;
 
@@ -119,6 +119,17 @@ pub fn ask_in_a_box(summary: &str, countdown: Duration) -> bool {
          Allow it?\n\nNo answer in {} seconds means no.",
         countdown.as_secs()
     );
+    // The box takes the foreground, and Windows does not hand it back to the
+    // app glide was working in: the step after an answer would land
+    // elsewhere. glide gives it back.
+    // SAFETY: plain query.
+    let in_front = unsafe { GetForegroundWindow() };
+    let give_back = move || {
+        if !in_front.is_invalid() {
+            // SAFETY: a window handle; a stale one only fails.
+            let _ = unsafe { SetForegroundWindow(in_front) };
+        }
+    };
     let (sender, receiver) = std::sync::mpsc::channel();
     let shown_title = title.clone();
     std::thread::spawn(move || {
@@ -133,7 +144,9 @@ pub fn ask_in_a_box(summary: &str, countdown: Duration) -> bool {
         };
         let _ = sender.send(answer == IDYES);
     });
-    match receiver.recv_timeout(countdown) {
+    let answer = receiver.recv_timeout(countdown);
+    give_back();
+    match answer {
         Ok(answer) => answer,
         Err(_) => {
             // SAFETY: closing our own box, found by its title.

@@ -16,11 +16,13 @@ use std::sync::atomic::AtomicBool;
 
 use super::background_typing::{BackgroundTyping, WindowControl};
 use super::confirm::{Confirming, ask_in_a_box, ignore_answer_clicks};
+use super::long_scroll::LongScroll;
 use super::open_app;
 use super::options::TaskOptions;
 use super::owner::{OwnerProof, OwnerToken};
 use super::safe_typing::{SafeTyping, typing_refused};
 use super::task::{Ask, Shared, run_task, stay_connected};
+use super::threaded::Threaded;
 use crate::brain::announced_owner;
 use crate::overlay::{Overlay, ShowingInput};
 
@@ -46,7 +48,7 @@ pub fn stay(a: &Args, mut output: impl FnMut(String)) -> Result<(), String> {
     stay_connected(&mut client, FRAME_EVERY, || true, output)
 }
 
-type Connection = Shared<Confirming<OwnerProof<WsTransport>>>;
+type Connection = Shared<Confirming<OwnerProof<Threaded>>>;
 
 /// A started session with a first frame sent: the client, its connection,
 /// and the session id. `drive_consent` is the user's explicit yes to Drive.
@@ -66,6 +68,8 @@ fn start(
         .map(|name| find_target(name, a.mode))
         .transpose()?;
     let mut backends = win::backends(target, a.mode == Mode::Background)?;
+    let input = std::mem::replace(&mut backends.input, Box::new(NoInput));
+    backends.input = Box::new(LongScroll::new(input));
     // Multitask: Background typing reaches the control it clicked, while
     // the user keeps working in another app.
     if a.mode == Mode::Background && target.is_some() {
@@ -101,7 +105,8 @@ fn start(
             name: name.clone(),
         };
     }
-    let transport = WsTransport::connect(&a.brain, CONNECT)?;
+    // Read all the time, so the brain's pings are answered mid-step.
+    let transport = Threaded::new(WsTransport::connect(&a.brain, CONNECT)?);
     let proven = OwnerProof::new(transport, owner_token(&a.brain)?);
     // The brain's confirmations go to the user; the click that answers one
     // is theirs, not a takeover.

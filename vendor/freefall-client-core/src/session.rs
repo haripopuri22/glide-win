@@ -83,6 +83,8 @@ pub struct Client<T: Transport> {
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
+    /// Every command the brain sent, as `cmd_id: line`, in order.
+    pub received: Vec<String>,
     pub labels: Vec<String>,
     pub results: Vec<CommandResult>,
 }
@@ -112,6 +114,7 @@ impl<T: Transport> Client<T> {
             opener: None,
             log: Vec::new(),
             said: Vec::new(),
+            received: Vec::new(),
             labels: Vec::new(),
             results: Vec::new(),
         }
@@ -320,6 +323,7 @@ impl<T: Transport> Client<T> {
             BrainEvent::Say(s) => self.said.push(s.text.clone()),
             BrainEvent::Error(e) => self.log.push(format!("brain error {}: {}", e.code, e.message)),
             BrainEvent::Commands(c) => {
+                self.received.extend(c.cmds.iter().map(|w| format!("{}: {}", w.cmd_id, w.line)));
                 self.queue.extend(c.cmds.iter().cloned());
                 self.run_queue()?;
             }

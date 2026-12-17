@@ -101,8 +101,17 @@ pub fn run_task<T: Transport>(
     }
     let spoken = matches!(ask, Ask::Speech(_));
     let start = Instant::now();
-    let outcome = wait_for_task(client, budget, spoken, || start.elapsed(), &mut output);
-    report(client, &mut output);
+    let mut printed = Printed::for_task();
+    let outcome = wait_for_task(
+        client,
+        budget,
+        spoken,
+        || start.elapsed(),
+        &mut printed,
+        &mut output,
+    );
+    printed.print_new(client, &mut output);
+    report_end(client, &mut output);
     outcome
 }
 
@@ -115,11 +124,13 @@ fn wait_for_task<T: Transport>(
     budget: Duration,
     spoken: bool,
     mut elapsed: impl FnMut() -> Duration,
+    printed: &mut Printed,
     output: &mut impl FnMut(String),
 ) -> Result<(), String> {
     let mut last_frame = Duration::ZERO;
     let mut heard = false;
     loop {
+        printed.print_new(client, output);
         let remaining = budget.saturating_sub(elapsed());
         if remaining.is_zero() {
             return Err(TIMED_OUT.into());
@@ -246,11 +257,28 @@ struct Printed {
     results: usize,
     said: usize,
     log: usize,
+    received: usize,
     with_log: bool,
+    with_commands: bool,
 }
 
+/// `GLIDE_TRACE=1` also prints each command the brain sent, before its result.
+const TRACE_ENV: &str = "GLIDE_TRACE";
+
 impl Printed {
+    fn for_task() -> Self {
+        Self {
+            with_commands: std::env::var_os(TRACE_ENV).is_some(),
+            ..Self::default()
+        }
+    }
+
     fn print_new<T: Transport>(&mut self, client: &Client<T>, output: &mut impl FnMut(String)) {
+        if self.with_commands {
+            for line in &client.received[self.received..] {
+                output(line.clone());
+            }
+        }
         for result in &client.results[self.results..] {
             let error = result.error.as_deref().unwrap_or_default();
             output(format!("{} ok={} {error}", result.cmd_id, result.ok));
@@ -266,13 +294,8 @@ impl Printed {
         self.results = client.results.len();
         self.said = client.said.len();
         self.log = client.log.len();
+        self.received = client.received.len();
     }
-}
-
-/// The client's closing lines: command results, what was said, a stop.
-fn report<T: Transport>(client: &mut Client<T>, output: &mut impl FnMut(String)) {
-    Printed::default().print_new(client, output);
-    report_end(client, output);
 }
 
 /// A stop by the user, and the keys let go.

@@ -32,6 +32,37 @@ pub enum Message {
         right: bool,
         down: bool,
     },
+    /// A wheel turn at the batch's point, in the plan's notches.
+    Wheel {
+        horizontal: bool,
+        notches: i16,
+    },
+}
+
+/// The point and wheel turns of a plain scroll batch: one point, then
+/// scrolls. None for anything else.
+pub fn scroll(events: &[PlannedEvent]) -> Option<((f64, f64), Vec<Message>)> {
+    let mut at = None;
+    let mut turns = Vec::new();
+    for event in super::long_scroll::in_steps(events) {
+        match event {
+            PlannedEvent::MouseMove { x, y } if turns.is_empty() => at = Some((x, y)),
+            PlannedEvent::Scroll { dx, dy } => {
+                for (horizontal, notches) in [(false, dy), (true, dx)] {
+                    if notches != 0 {
+                        let notches = i16::try_from(notches).ok()?;
+                        turns.push(Message::Wheel {
+                            horizontal,
+                            notches,
+                        });
+                    }
+                }
+            }
+            PlannedEvent::Sleep { .. } => {}
+            _ => return None,
+        }
+    }
+    (!turns.is_empty()).then_some((at?, turns))
 }
 
 /// The point and button messages of a plain click batch: one point, then
@@ -222,6 +253,10 @@ impl<C: Control> Input for BackgroundTyping<C> {
                 self.clicked = Some(at);
                 return Ok("background-control");
             }
+            if let Some((at, turns)) = scroll(events) {
+                self.control.send(target, at, &turns)?;
+                return Ok("background-control");
+            }
             if let (Some(at), true) = (self.clicked, typing_only) {
                 return self.type_into_clicked(events, target, at);
             }
@@ -262,8 +297,8 @@ impl Control for WindowControl {
         use windows::Win32::Graphics::Gdi::ScreenToClient;
         use windows::Win32::UI::WindowsAndMessaging::{
             CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx, PostMessageW, WM_CHAR,
-            WM_COPY, WM_CUT, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-            WM_PASTE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_UNDO,
+            WM_COPY, WM_CUT, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL,
+            WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PASTE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_UNDO,
         };
 
         const EM_SETSEL: u32 = 0x00B1;
@@ -315,6 +350,23 @@ impl Control for WindowControl {
                         };
                         post(WM_MOUSEMOVE, 0, at)?;
                         post(msg, held, at)?;
+                    }
+                    Message::Wheel {
+                        horizontal,
+                        notches,
+                    } => {
+                        // The signs of upstream's Background wheel messages
+                        // (freefall-windows background.rs). Wheel messages
+                        // carry screen coordinates.
+                        let (msg, sign) = if *horizontal {
+                            (WM_MOUSEHWHEEL, -1)
+                        } else {
+                            (WM_MOUSEWHEEL, 1)
+                        };
+                        let delta = (sign * i32::from(*notches) * 120).clamp(-32768, 32767) as i16;
+                        let screen =
+                            (((y as i32) as u16 as isize) << 16) | ((x as i32) as u16 as isize);
+                        post(msg, (delta as u16 as usize) << 16, screen)?;
                     }
                     Message::Char(unit) => post(WM_CHAR, *unit as usize, 1)?,
                     Message::KeyDown(vk) => post(WM_KEYDOWN, *vk as usize, 1)?,
@@ -432,6 +484,25 @@ mod tests {
             pid: 7,
             start_time: 1,
         }
+    }
+
+    #[test]
+    fn a_scroll_at_a_point_is_a_wheel_turn_for_the_control_there() {
+        let events = [
+            PlannedEvent::MouseMove { x: 40.0, y: 50.0 },
+            PlannedEvent::Scroll { dx: 0, dy: -600 },
+        ];
+        let (at, turns) = scroll(&events).unwrap();
+        assert_eq!(at, (40.0, 50.0));
+        assert_eq!(
+            turns,
+            [-273, -273, -54].map(|notches| Message::Wheel {
+                horizontal: false,
+                notches
+            })
+        );
+        assert!(scroll(&events[1..]).is_none(), "no point, no turn");
+        assert!(scroll(&click_at(1.0, 2.0)).is_none());
     }
 
     fn click_at(x: f64, y: f64) -> Vec<PlannedEvent> {
