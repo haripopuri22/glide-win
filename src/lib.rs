@@ -7,6 +7,7 @@
 
 pub mod brain;
 pub mod cli;
+pub mod doctor;
 pub mod mic_test;
 pub mod model;
 pub mod overlay;

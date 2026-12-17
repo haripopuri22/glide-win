@@ -99,6 +99,17 @@ cd "$env:LOCALAPPDATA\Programs\glide"
 .\glide.exe --brain ws://127.0.0.1:PORT/v1/session --text hi   # in a second terminal
 ```
 
+**Something not working?** Run the doctor. It checks Windows, the bundled
+brain, which model glide will use and whether its key is set where the tray
+can see it, the voice key, the microphone (privacy switches and device),
+whether glide is running, Ctrl+Space, and Smart App Control, then lists what
+to fix in plain words, with the exact Settings page to open. It reads only
+names, never a key's value:
+
+```powershell
+& "$env:LOCALAPPDATA\Programs\glide\glide.exe" doctor
+```
+
 **Start glide when you sign in** (optional): press Win+R, type
 `shell:startup`, and copy the **glide** shortcut from the Start menu into that
 folder.

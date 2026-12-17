@@ -28,6 +28,8 @@ pub enum Request {
     App {
         client: Vec<String>,
     },
+    /// What is missing for glide to work here, and how to fix it.
+    Doctor,
     /// Freefall's MCP server over stdio, pointed at glide's brain.
     Mcp {
         python: Option<PathBuf>,
@@ -47,6 +49,8 @@ pub const TALK_USAGE: &str = "usage: glide talk (--wav FILE.wav | --record SECON
 
 pub const APP_USAGE: &str = "usage: glide app [--brain URL] [--mode M] [--private APP]";
 
+pub const DOCTOR_USAGE: &str = "usage: glide doctor";
+
 pub const MCP_USAGE: &str = "usage: glide mcp [--python PATH\\python.exe]";
 
 pub fn parse(args: &[String]) -> Result<Request, String> {
@@ -56,6 +60,8 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
         Some("mic") => parse_mic(&args[1..]),
         Some("talk") => parse_talk(&args[1..]),
         Some("mcp") => parse_mcp(&args[1..]),
+        Some("doctor") if args.len() == 1 => Ok(Request::Doctor),
+        Some("doctor") => Err(DOCTOR_USAGE.to_string()),
         Some("app") => Ok(Request::App {
             client: args[1..].to_vec(),
         }),
