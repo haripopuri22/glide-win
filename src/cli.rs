@@ -23,6 +23,11 @@ pub enum Request {
         speech: Speech,
         client: Vec<String>,
     },
+    /// Stay connected as the brain's app, for other agents: the client's
+    /// own options.
+    App {
+        client: Vec<String>,
+    },
     /// Anything else goes to the Freefall Windows client unchanged.
     Client,
 }
@@ -36,12 +41,17 @@ const MIC_LONGEST: u64 = 120;
 
 pub const TALK_USAGE: &str = "usage: glide talk (--wav FILE.wav | --record SECONDS) [--brain URL] [--mode M] [--private APP] [--seconds N]";
 
+pub const APP_USAGE: &str = "usage: glide app [--brain URL] [--mode M] [--private APP]";
+
 pub fn parse(args: &[String]) -> Result<Request, String> {
     match args.first().map(String::as_str) {
         Some("--version" | "-V") if args.len() == 1 => Ok(Request::Version),
         Some("brain") => parse_brain(&args[1..]),
         Some("mic") => parse_mic(&args[1..]),
         Some("talk") => parse_talk(&args[1..]),
+        Some("app") => Ok(Request::App {
+            client: args[1..].to_vec(),
+        }),
         _ => Ok(Request::Client),
     }
 }

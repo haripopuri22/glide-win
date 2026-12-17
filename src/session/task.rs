@@ -158,16 +158,126 @@ fn wait_for_task<T: Transport>(
     }
 }
 
+/// Stay the brain's app, as Freefall's Mac app does, until `keep_going`
+/// says stop, the user presses Esc twice or the brain closes the session:
+/// answer what the brain sends (tasks and commands other agents start
+/// through Freefall's MCP server) and send a fresh frame every
+/// `frame_every`, so what they observe is current. What happens is printed
+/// as it happens, since a session can run for hours.
+pub fn stay_connected<T: Transport>(
+    client: &mut Client<T>,
+    frame_every: Duration,
+    keep_going: impl FnMut() -> bool,
+    mut output: impl FnMut(String),
+) -> Result<(), String> {
+    let mut printed = Printed {
+        with_log: true,
+        ..Printed::default()
+    };
+    let outcome = answer_while(client, frame_every, keep_going, &mut printed, &mut output);
+    printed.print_new(client, &mut output);
+    report_end(client, &mut output);
+    match outcome {
+        Err(e) if e == BRAIN_CLOSED => {
+            output("the brain closed the session".into());
+            Ok(())
+        }
+        other => other,
+    }
+}
+
+/// How the client reports the brain ending the connection.
+const BRAIN_CLOSED: &str = "brain closed the session";
+/// An app session ends after this long without a frame: the target app's
+/// windows are gone, or capture stopped for safety.
+const NO_FRAME_FOR: Duration = Duration::from_secs(30);
+
+fn answer_while<T: Transport>(
+    client: &mut Client<T>,
+    frame_every: Duration,
+    mut keep_going: impl FnMut() -> bool,
+    printed: &mut Printed,
+    output: &mut impl FnMut(String),
+) -> Result<(), String> {
+    let mut last_try = Instant::now();
+    let mut last_frame = Instant::now();
+    let mut last_error: Option<String> = None;
+    while keep_going() {
+        client.poll_user()?;
+        if client.stopped() {
+            return Ok(());
+        }
+        client.pump(Duration::from_millis(100))?;
+        printed.print_new(client, output);
+        if client.stopped() {
+            return Ok(());
+        }
+        if last_try.elapsed() < frame_every {
+            continue;
+        }
+        last_try = Instant::now();
+        // A failed grab (a monitor change, a locked screen) is passing:
+        // said once, then tried again.
+        match client.capture_once() {
+            Ok(true) => {
+                last_frame = Instant::now();
+                last_error = None;
+            }
+            Ok(false) => {}
+            Err(e) if last_error.as_ref() != Some(&e) => {
+                output(format!("no frame: {e}"));
+                last_error = Some(e);
+            }
+            Err(_) => {}
+        }
+        if last_frame.elapsed() >= NO_FRAME_FOR {
+            return Err(format!(
+                "no frame for {} s: the shared app's windows are gone, or capture stopped",
+                NO_FRAME_FOR.as_secs()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// How many of the client's results, sayings and log lines are printed.
+#[derive(Default)]
+struct Printed {
+    results: usize,
+    said: usize,
+    log: usize,
+    with_log: bool,
+}
+
+impl Printed {
+    fn print_new<T: Transport>(&mut self, client: &Client<T>, output: &mut impl FnMut(String)) {
+        for result in &client.results[self.results..] {
+            let error = result.error.as_deref().unwrap_or_default();
+            output(format!("{} ok={} {error}", result.cmd_id, result.ok));
+        }
+        for said in &client.said[self.said..] {
+            output(format!("say: {said}"));
+        }
+        if self.with_log {
+            for line in &client.log[self.log..] {
+                output(line.clone());
+            }
+        }
+        self.results = client.results.len();
+        self.said = client.said.len();
+        self.log = client.log.len();
+    }
+}
+
 /// The client's closing lines: command results, what was said, a stop.
 fn report<T: Transport>(client: &mut Client<T>, output: &mut impl FnMut(String)) {
+    Printed::default().print_new(client, output);
+    report_end(client, output);
+}
+
+/// A stop by the user, and the keys let go.
+fn report_end<T: Transport>(client: &mut Client<T>, output: &mut impl FnMut(String)) {
     let released = client.release_input();
-    for result in &client.results {
-        let error = result.error.as_deref().unwrap_or_default();
-        output(format!("{} ok={} {error}", result.cmd_id, result.ok));
-    }
-    for said in &client.said {
-        output(format!("say: {said}"));
-    }
     if client.stopped() {
         output("stopped: Esc pressed twice".into());
     }
@@ -215,6 +325,63 @@ mod tests {
         brain
             .send_text(encode(kind, Some("s_1"), 0.0, 9, &data))
             .unwrap();
+    }
+
+    #[test]
+    fn staying_sends_fresh_frames_until_told_to_stop() {
+        let (mut client, _connection, mut brain) = session();
+        sent(&mut brain);
+        let mut turns = 0;
+        let keep_going = || {
+            turns += 1;
+            turns <= 3
+        };
+        stay_connected(&mut client, Duration::ZERO, keep_going, |_| {}).unwrap();
+        let frames = sent(&mut brain)
+            .iter()
+            .filter(|m| matches!(m, Incoming::Binary(_)))
+            .count();
+        assert_eq!(frames, 3);
+    }
+
+    #[test]
+    fn staying_prints_each_result_as_it_comes() {
+        let (mut client, _connection, mut brain) = session();
+        client.capture_once().unwrap();
+        brain_says(
+            &mut brain,
+            ev::COMMANDS,
+            json!({"frame_seq": 1, "cmds": [{"cmd_id": "c1", "line": "click 10 20"}]}),
+        );
+        let mut lines = Vec::new();
+        let mut turns = 0;
+        let keep_going = || {
+            turns += 1;
+            turns <= 2
+        };
+        stay_connected(&mut client, Duration::from_secs(60), keep_going, |line| {
+            lines.push(line)
+        })
+        .unwrap();
+        assert_eq!(lines.iter().filter(|l| l.starts_with("c1 ok=")).count(), 1);
+    }
+
+    #[test]
+    fn staying_ends_when_the_brain_closes() {
+        let (mut client, _connection, brain) = session();
+        drop(brain);
+        let mut lines = Vec::new();
+        let outcome = stay_connected(
+            &mut client,
+            Duration::from_secs(60),
+            || true,
+            |line| lines.push(line),
+        );
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(
+            lines.last().map(String::as_str),
+            Some("the brain closed the session")
+        );
     }
 
     #[test]
