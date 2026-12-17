@@ -121,6 +121,11 @@ pub fn show_listening(brain: &BrainStatus, keys: &str) -> bool {
     true
 }
 
+/// Whether a typed or spoken task is running now.
+pub fn task_running() -> bool {
+    with_popover(|p| p.task.is_some()).unwrap_or(false)
+}
+
 /// A push to talk ended in nothing to send (a tap, a failed microphone).
 pub fn show_talk_ended(line: &str) {
     if with_popover(|p| p.task.is_none()).unwrap_or(false) {
@@ -435,6 +440,11 @@ fn start_request(
         other => Err(other.menu_line()),
     };
     with_popover(|p| p.output.clear());
+    // The brain serves other agents only while one session is connected:
+    // theirs waits until this task ends.
+    if request.is_ok() {
+        super::shell::pause_agents();
+    }
     let started = request.and_then(|request| {
         let task = start_task(window, &request, sender)?;
         Ok((task, request.echo()))
@@ -448,6 +458,7 @@ fn start_request(
         }
         Err(message) => {
             show_output(&message);
+            super::shell::resume_agents();
             false
         }
     }
@@ -514,6 +525,7 @@ fn take_task_events() {
                 }
                 show_output(&finished_line(code));
                 set_running(false);
+                super::shell::resume_agents();
             }
         }
     }

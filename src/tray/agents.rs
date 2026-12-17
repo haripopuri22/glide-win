@@ -4,10 +4,11 @@
 //! `logs\agents.log`. It ends on Esc twice, when its frames stop, or when
 //! the brain ends; the tray stops it by a kill.
 
-use std::fs::{self, File};
-use std::io;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub struct AgentSession {
     child: Child,
@@ -19,7 +20,12 @@ impl AgentSession {
         if let Some(folder) = log.parent() {
             fs::create_dir_all(folder)?;
         }
-        let output = File::create(&log)?;
+        // Appended, so the reason an earlier session ended stays readable.
+        let mut output = OpenOptions::new().create(true).append(true).open(&log)?;
+        let started = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        writeln!(output, "--- glide app started (unix time {started})")?;
         let errors = output.try_clone()?;
         let mut command = Command::new(super::glide_exe());
         command
@@ -40,6 +46,9 @@ impl AgentSession {
 }
 
 impl Drop for AgentSession {
+    /// A kill skips the session's own release of held input. Nothing global
+    /// can be held: the session never runs Drive (it has no consent), and
+    /// Background posts window messages, not system-wide input.
     fn drop(&mut self) {
         if let Ok(None) = self.child.try_wait() {
             let _ = self.child.kill();

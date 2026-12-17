@@ -303,9 +303,23 @@ fn take_brain_result() {
     start_agents_if_on();
 }
 
-/// Connect the app session for other agents, if they may use glide and the
-/// brain is ready.
+/// While a task of the user's runs, the agents' session waits: the brain
+/// serves MCP only while one session is connected.
+pub fn pause_agents() {
+    with_tray(|tray| tray.agents = None);
+}
+
+/// After the user's task: connect the agents' session again, if it is on.
+pub fn resume_agents() {
+    start_agents_if_on();
+}
+
+/// Connect the app session for other agents, if they may use glide, the
+/// brain is ready and no task of the user's is running.
 fn start_agents_if_on() {
+    if popover::task_running() {
+        return;
+    }
     let Some(Some(url)) = with_tray(|tray| match (&tray.status, &tray.agents) {
         (BrainStatus::Ready { url }, None) if tray.agents_on => Some(url.clone()),
         _ => None,
@@ -323,16 +337,29 @@ fn start_agents_if_on() {
     }
 }
 
-/// An app session that ended (Esc twice, no frames, the brain closed) is
-/// not restarted: the menu says so until the user turns it on again.
+/// An app session that ended on its own (Esc twice, no frames, the brain
+/// closed) turns agents off, saved, and the menu says so until the user
+/// turns them on again.
 fn watch_agents() {
-    with_tray(|tray| {
+    let ended = with_tray(|tray| {
         let status = tray.agents.as_mut()?.ended()?;
         tray.agents = None;
         tray.agents_on = false;
         tray.agents_note = Some(format!("Agents: stopped ({status}); see the agents' log"));
         Some(())
-    });
+    })
+    .flatten();
+    if ended.is_some() {
+        save_agents(false);
+    }
+}
+
+fn save_agents(on: bool) {
+    let mut settings = Settings::load(&settings_file());
+    settings.agents = on;
+    if let Err(e) = settings.save(&settings_file()) {
+        show_error(&format!("glide could not save this choice: {e}"));
+    }
 }
 
 /// Turn other agents' access on or off, and save the choice.
@@ -347,11 +374,7 @@ fn toggle_agents() {
     }) else {
         return;
     };
-    let mut settings = Settings::load(&settings_file());
-    settings.agents = on;
-    if let Err(e) = settings.save(&settings_file()) {
-        show_error(&format!("glide could not save this choice: {e}"));
-    }
+    save_agents(on);
     start_agents_if_on();
 }
 
@@ -462,6 +485,8 @@ fn show_menu(window: HWND) {
             let starting = tray.status == BrainStatus::Starting;
             let agents_line = if tray.agents.is_some() {
                 Some("Agents can see your screen (dry-run first)".to_string())
+            } else if tray.agents_on && tray.agents_note.is_none() {
+                Some("Agents: waiting for your task or the brain".to_string())
             } else {
                 tray.agents_note.clone()
             };
@@ -532,7 +557,7 @@ fn show_menu(window: HWND) {
             w!("Let Claude Code and other agents use glide"),
         );
         let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN_LOG, w!("Open the brain's log"));
-        if agents_on {
+        if agents::log_file().exists() {
             let _ = AppendMenuW(
                 menu,
                 MF_STRING,
