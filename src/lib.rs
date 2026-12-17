@@ -40,6 +40,18 @@ pub fn version_line() -> String {
     )
 }
 
+/// A task's output line, stamped with the wall clock in milliseconds when
+/// `GLIDE_TIMES=1` is set (the desktop suite times tasks with it).
+pub fn timed(line: &str) -> String {
+    if std::env::var_os("GLIDE_TIMES").is_none() {
+        return line.to_string();
+    }
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    format!("[t={ms}] {line}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -11,47 +11,86 @@ use freefall_client_core::transport::WsTransport;
 use freefall_client_core::{Client, ClientConfig};
 use freefall_windows::{CLIENT_NAME, disclosure, win};
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use super::background_typing::{BackgroundTyping, WindowControl};
+use super::confirm::{Confirming, ask_in_a_box, ignore_answer_clicks};
+use super::editable_documents::{self, EditableDocuments};
+use super::fresh_capture::FreshCapture;
+use super::long_scroll::LongScroll;
 use super::open_app;
+use super::options::TaskOptions;
 use super::owner::{OwnerProof, OwnerToken};
+use super::safe_typing::{SafeTyping, typing_refused};
 use super::task::{Ask, Shared, run_task, stay_connected};
+use super::threaded::Threaded;
 use crate::brain::announced_owner;
 use crate::overlay::{Overlay, ShowingInput};
 
 const CONNECT: Duration = Duration::from_secs(5);
+const DRIVE_WARNING: &str = "Drive mode: glide moves your mouse and types on your keyboard. \
+     Keep your hands off them until it is done, or press Esc twice to stop it.";
 /// How often an app session sends a fresh frame, as a task does.
 const FRAME_EVERY: Duration = Duration::from_secs(1);
 
 /// Run `ask` as one task, with the client's own options (`--brain`,
-/// `--mode`, `--private`, `--seconds`).
-pub fn run(a: &Args, ask: Ask, mut output: impl FnMut(String)) -> Result<(), String> {
-    let (mut client, mut connection, session) = start(a, &mut output)?;
-    let budget = Duration::from_secs(a.seconds);
+/// `--mode`, `--private`, `--seconds`) and Drive consent.
+pub fn run(options: &TaskOptions, ask: Ask, mut output: impl FnMut(String)) -> Result<(), String> {
+    let (mut client, mut connection, session) =
+        start(&options.client, options.drive_consent, &mut output)?;
+    let budget = Duration::from_secs(options.client.seconds);
     run_task(&mut client, &mut connection, &session, ask, budget, output)
 }
 
 /// Stay the brain's app (`glide app`) until Esc twice or the brain closes,
 /// so other agents can work through it; `--seconds` does not apply.
 pub fn stay(a: &Args, mut output: impl FnMut(String)) -> Result<(), String> {
-    let (mut client, _connection, _session) = start(a, &mut output)?;
+    let (mut client, _connection, _session) = start(a, false, &mut output)?;
     stay_connected(&mut client, FRAME_EVERY, || true, output)
 }
 
-type Connection = Shared<OwnerProof<WsTransport>>;
+type Connection = Shared<Confirming<OwnerProof<Threaded>>>;
 
 /// A started session with a first frame sent: the client, its connection,
-/// and the session id.
+/// and the session id. `drive_consent` is the user's explicit yes to Drive.
 fn start(
     a: &Args,
+    drive_consent: bool,
     output: &mut impl FnMut(String),
 ) -> Result<(Client<Connection>, Connection, String), String> {
     eprintln!("{}", disclosure(a));
+    if a.mode == Mode::Drive {
+        eprintln!("{DRIVE_WARNING}");
+    }
     win::init()?;
     let target = a
         .private
         .as_deref()
         .map(|name| find_target(name, a.mode))
         .transpose()?;
+    if a.mode == Mode::Drive
+        && let Some(binding) = target
+    {
+        open_app::process_to_front(binding.pid);
+    }
     let mut backends = win::backends(target, a.mode == Mode::Background)?;
+    let input = std::mem::replace(&mut backends.input, Box::new(NoInput));
+    backends.input = Box::new(LongScroll::new(input));
+    let capture = std::mem::replace(&mut backends.capture, Box::new(NoCapture));
+    backends.capture = Box::new(FreshCapture::new(capture));
+    // Notepad's text area is a Document: listed as the text field it is.
+    let ax = std::mem::replace(&mut backends.ax, Box::new(NoAx));
+    backends.ax = Box::new(EditableDocuments::new(
+        ax,
+        Box::new(editable_documents::writable_documents),
+    ));
+    // Multitask: Background typing reaches the control it clicked, while
+    // the user keeps working in another app.
+    if a.mode == Mode::Background && target.is_some() {
+        let input = std::mem::replace(&mut backends.input, Box::new(NoInput));
+        backends.input = Box::new(BackgroundTyping::new(input, WindowControl));
+    }
     // Only modes that act post input; a missing overlay never stops a task.
     if a.mode != Mode::DryRun
         && let Ok(overlay) = Overlay::start()
@@ -59,9 +98,14 @@ fn start(
         let input = std::mem::replace(&mut backends.input, Box::new(NoInput));
         backends.input = Box::new(ShowingInput::new(input, overlay));
     }
+    if a.mode == Mode::Drive && target.is_none() {
+        let input = std::mem::replace(&mut backends.input, Box::new(NoInput));
+        backends.input = Box::new(SafeTyping::new(input, typing_refused));
+    }
     let monitor = win::monitor::Monitor::start()?;
     let mut config = ClientConfig::new(CLIENT_NAME);
     config.mode = a.mode;
+    config.drive_consent = drive_consent;
     if let (Some(name), Some(binding)) = (&a.private, target) {
         let displays = backends.capture.displays();
         let display = match displays.as_slice() {
@@ -76,11 +120,30 @@ fn start(
             name: name.clone(),
         };
     }
-    let transport = WsTransport::connect(&a.brain, CONNECT)?;
-    let connection = Shared::new(OwnerProof::new(transport, owner_token(&a.brain)?));
+    // Read all the time, so the brain's pings are answered mid-step.
+    let transport = Threaded::new(WsTransport::connect(&a.brain, CONNECT)?);
+    let proven = OwnerProof::new(transport, owner_token(&a.brain)?);
+    // The brain's confirmations go to the user; the click that answers one
+    // is theirs, not a takeover.
+    let asked = Arc::new(AtomicBool::new(false));
+    let connection = Shared::new(Confirming::new(
+        proven,
+        Box::new(ask_in_a_box),
+        asked.clone(),
+    ));
     let mut client = Client::new(config, connection.clone(), backends);
+    client.set_focus_reader(Box::new(super::focus::focused));
     // The session owns the monitor; its hooks come off when the session ends.
-    client.set_user_monitor(Box::new(move || monitor.drain()));
+    if matches!(a.mode, Mode::Background | Mode::Drive) {
+        let in_front = a.mode == Mode::Drive;
+        client.set_opener(Box::new(move |name| {
+            open_app::switch_or_open(name, in_front)
+        }));
+    }
+    client.set_user_monitor(Box::new(ignore_answer_clicks(
+        move || monitor.drain(),
+        asked,
+    )));
     let created = client.start(CONNECT)?;
     output(format!(
         "session {} with {}",
@@ -105,10 +168,19 @@ fn port_of(url: &str) -> Option<u16> {
     authority.rsplit_once(':')?.1.parse().ok()
 }
 
+/// File Explorer's program is also the taskbar, the desktop and the tray:
+/// sharing "only its windows" would share those too.
+const SHELL_PROGRAM: &str = "explorer";
+const SHELL_REFUSED: &str = "File Explorer cannot be the one app glide shares: its program also \
+     draws the taskbar and the desktop. Leave the app empty to share the screen instead";
+
 /// The `--private` app's window. Background and Drive open the app if it
 /// isn't running (Background without taking the user's focus); Guide and a
 /// dry run never act, so they only look.
 fn find_target(name: &str, mode: Mode) -> Result<TargetBinding, String> {
+    if open_app::program_name(name).eq_ignore_ascii_case(SHELL_PROGRAM) {
+        return Err(SHELL_REFUSED.into());
+    }
     let window = open_app::window_name(name);
     if !matches!(mode, Mode::Background | Mode::Drive) {
         return win::find_target(window).map_err(|e| format!("{e} (this mode opens nothing)"));
@@ -126,6 +198,54 @@ fn find_target(name: &str, mode: Mode) -> Result<TargetBinding, String> {
         },
         open_app::WINDOW_WAIT,
     )
+}
+
+/// Stands in for the capture backend for the moment it is wrapped.
+struct NoCapture;
+
+impl freefall_client_core::backend::Capture for NoCapture {
+    fn displays(&self) -> Vec<DisplayInfo> {
+        Vec::new()
+    }
+
+    fn display_bounds(&self, _: u32) -> Option<[f64; 4]> {
+        None
+    }
+
+    fn windows(&self) -> Vec<WindowInfo> {
+        Vec::new()
+    }
+
+    fn grab(
+        &mut self,
+        _: u32,
+        _: &freefall_client_core::privacy::CapturePlan,
+    ) -> Result<freefall_client_core::backend::Frame, String> {
+        Err("no capture".into())
+    }
+}
+
+/// Stands in for the accessibility backend for the moment it is wrapped.
+struct NoAx;
+
+impl freefall_client_core::backend::Accessibility for NoAx {
+    fn tree(
+        &mut self,
+        _: TargetBinding,
+        _: [f64; 4],
+        _: [u32; 2],
+    ) -> Result<Vec<freefall_client_core::privacy::AxNode>, String> {
+        Ok(Vec::new())
+    }
+
+    fn act(
+        &mut self,
+        _: TargetBinding,
+        _: &freefall_client_core::protocol::AxElement,
+        _: &freefall_client_core::backend::AxAction,
+    ) -> Result<&'static str, String> {
+        Err("no accessibility".into())
+    }
 }
 
 /// Stands in for the input backend for the moment it is wrapped.

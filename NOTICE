@@ -32,3 +32,11 @@ License:
 
 glide-win is an independent project. It is not affiliated with or endorsed by
 the Freefall authors.
+
+vendor/freefall-client-core is a copy of Freefall's clients/core crate
+(MIT, Copyright (c) 2026 Freefall contributors) at the same commit, with
+changes by glide-win described in its PATCH.md. Its LICENSE is kept
+alongside it.
+
+The bundled Freefall brain is installed from the same commit with small
+patches by glide-win, listed in packaging/brain-patches/README.md.

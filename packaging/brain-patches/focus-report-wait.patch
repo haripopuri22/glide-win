@@ -1,0 +1,49 @@
+--- a/src/freefall/brain/loop.py	2026-12-17 14:32:33.689466000 +0530
++++ c/src/freefall/brain/loop.py	2026-12-17 17:42:39.886438200 +0530
+@@ -93,6 +93,11 @@
+ # Roles that keep keyboard focus once clicked or pressed (Return there
+ # submits the field's form or does nothing; it presses no button).
+ # "field" and "combobox": the roles the Rust clients (Windows, Linux) report.
++# glide-win: the gate's reason when a keyboard line's focus has no name,
++# and how long such a line waits for the client to report the focus.
++UNKNOWN_FOCUS = "the focused element is unknown"
++FOCUS_REPORT_WAIT_S = 2.5
++
+ TEXT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "field", "combobox"}
+ 
+ 
+@@ -788,6 +793,24 @@
+         (client.state `ax_focus`), as an element dict; None here."""
+         return None
+ 
++    async def _with_reported_focus(
++        self, cmd: Command, frame: Frame, verdict: Verdict, plan: dict | None
++    ) -> Verdict:
++        """glide-win: a keyboard line that asks only because nothing names the
++        focus waits for the client's focus report, then is judged again with
++        it. The line is judged when it is planned, often right after the
++        line that moved focus (open, click), before any report of the new
++        focus can count; the Windows client reports focus with each frame."""
++        if verdict.action != "confirm" or verdict.reason != UNKNOWN_FOCUS or plan is None:
++            return verdict
++        deadline = time.monotonic() + FOCUS_REPORT_WAIT_S
++        while (focus := self.client_focus()) is None:
++            if time.monotonic() >= deadline or self._stopping():
++                return verdict
++            await asyncio.sleep(0.1)
++        context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
++        return await self.gate.assess(cmd, frame, context, **{**plan, "targets": [focus]})
++
+     def _note_focus_moved(self) -> None:
+         """A line that may have moved keyboard focus just ran: older focus
+         reports from the client no longer count."""
+@@ -1297,7 +1320,8 @@
+                 f"{cmd.as_written} refused: move the pointer to the start point first (move X Y), then hold mouse."
+             )
+         else:
+-            verdict = await self._finalize(cmd, await assessment)
++            verdict = await self._with_reported_focus(cmd, frame, await assessment, plan)
++            verdict = await self._finalize(cmd, verdict)
+         timing.extra["verdict"] = verdict.action
+         if verdict.fast:
+             timing.extra["risk_backend"] = verdict.backend

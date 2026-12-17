@@ -94,9 +94,9 @@ dependencies = [
 [[package]]
 name = "freefall-client-core"
 version = "0.2.0"
-source = "git+https://github.com/walidboulanouar/freefall?rev=2c67a77efcbe2b9241bc88e3819b78595f016530#2c67a77efcbe2b9241bc88e3819b78595f016530"
 dependencies = [
  "freefall-protocol",
+ "jpeg-decoder",
  "serde",
  "serde_json",
  "tungstenite",
@@ -184,6 +184,12 @@ name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
+
+[[package]]
+name = "jpeg-decoder"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "00810f1d8b74be64b13dbf3db89ac67740615d6c891f0e7b6179326533011a07"
 
 [[package]]
 name = "libc"

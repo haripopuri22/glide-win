@@ -70,6 +70,10 @@ Invoke-Checked "git fetch" { git -C $Freefall fetch -q --depth 1 https://github.
 Invoke-Checked "git checkout" { git -C $Freefall -c advice.detachedHead=false checkout -q FETCH_HEAD }
 $Head = (git -C $Freefall rev-parse HEAD).Trim()
 if ($Head -ne $Rev) { throw "checked out $Head, expected $Rev" }
+# glide-win's small changes to the brain (packaging/brain-patches/README.md).
+foreach ($Patch in Get-ChildItem -LiteralPath (Join-Path $Root "packaging\brain-patches") -Filter "*.patch" | Sort-Object Name) {
+  Invoke-Checked "git apply $($Patch.Name)" { git -C $Freefall apply -p1 $Patch.FullName }
+}
 
 Write-Host "2/5 glide.exe and glide-tray.exe (release)"
 $CargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".cargo" }

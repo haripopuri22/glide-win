@@ -3,9 +3,19 @@
 //! acts and ask consent for Drive.
 
 #[cfg(windows)]
+pub mod background_typing;
+pub mod confirm;
+#[cfg(windows)]
 pub mod desktop;
+pub mod editable_documents;
+pub mod focus;
+pub mod fresh_capture;
+pub mod long_scroll;
 pub mod open_app;
+pub mod options;
 pub mod owner;
+pub mod safe_typing;
 pub mod task;
+pub mod threaded;
 
 pub use task::Ask;

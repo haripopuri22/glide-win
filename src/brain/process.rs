@@ -135,6 +135,12 @@ impl BrainProcess {
     }
 }
 
+/// The brain's limit on a model reply, in tokens. Upstream's 600 is too
+/// tight for reasoning models on a long task (GPT-6 Luna stops with
+/// `max_output_tokens` on several-app tasks); a user's own setting wins.
+const MAX_TOKENS_ENV: &str = "FREEFALL_MAX_TOKENS";
+const MAX_TOKENS: &str = "2000";
+
 impl Drop for BrainProcess {
     fn drop(&mut self) {
         if let Ok(None) = self.child.try_wait() {
@@ -162,6 +168,9 @@ fn spawn(launch: &Launch, owner: Option<&OwnerToken>) -> Result<Child, StartErro
     command.env_remove(TOKEN_ENV);
     if let Some(owner) = owner {
         command.env(BRAIN_TOKEN_ENV, owner.secret());
+    }
+    if std::env::var_os(MAX_TOKENS_ENV).is_none() {
+        command.env(MAX_TOKENS_ENV, MAX_TOKENS);
     }
     without_console_window(&mut command);
     command.spawn().map_err(StartError::Spawn)

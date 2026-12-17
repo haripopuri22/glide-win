@@ -3,23 +3,30 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
-/// How far glide may go. Drive (acting on the whole screen) needs a consent
-/// step that glide does not have yet.
+/// How far glide may go. Drive (the user's own mouse and keyboard, across
+/// apps) runs only after the user has said yes to it once.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TaskMode {
     DryRun,
     Guide,
     Background,
+    Drive,
 }
 
 impl TaskMode {
-    pub const ALL: [TaskMode; 3] = [TaskMode::DryRun, TaskMode::Guide, TaskMode::Background];
+    pub const ALL: [TaskMode; 4] = [
+        TaskMode::DryRun,
+        TaskMode::Guide,
+        TaskMode::Background,
+        TaskMode::Drive,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             TaskMode::DryRun => "Dry run",
             TaskMode::Guide => "Guide",
             TaskMode::Background => "Background",
+            TaskMode::Drive => "Drive",
         }
     }
 
@@ -33,6 +40,9 @@ impl TaskMode {
             TaskMode::Background => {
                 "Background: glide clicks and types in the app named. Esc twice stops it."
             }
+            TaskMode::Drive => {
+                "Drive: glide uses your mouse and keyboard, across apps. Hands off; Esc twice stops it."
+            }
         }
     }
 
@@ -42,6 +52,7 @@ impl TaskMode {
             TaskMode::DryRun => "dry-run",
             TaskMode::Guide => "guide",
             TaskMode::Background => "background",
+            TaskMode::Drive => "drive",
         }
     }
 }
@@ -129,6 +140,10 @@ impl TaskRequest {
         };
         arguments
             .extend(["--brain", &self.brain_url, "--mode", self.mode.flag()].map(String::from));
+        if self.mode == TaskMode::Drive {
+            // The popover starts Drive only after the user's yes.
+            arguments.push("--drive-consent".into());
+        }
         if let Some(app) = &self.app {
             arguments.extend(["--private".to_string(), app.clone()]);
         }
@@ -196,6 +211,15 @@ mod tests {
             ]
         );
         assert_eq!(task.echo(), "> open notepad");
+    }
+
+    #[test]
+    fn drive_carries_the_users_consent_and_needs_no_app() {
+        let task = TaskRequest::new("ws://x", "close notepad", TaskMode::Drive, "").unwrap();
+        let arguments = task.arguments();
+        assert!(arguments.windows(2).any(|w| w == ["--mode", "drive"]));
+        assert!(arguments.contains(&"--drive-consent".to_string()));
+        assert!(!arguments.contains(&"--private".to_string()));
     }
 
     #[test]

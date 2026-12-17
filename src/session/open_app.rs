@@ -13,19 +13,87 @@ use std::time::{Duration, Instant};
 
 /// How long a starting app gets to show its window.
 pub const WINDOW_WAIT: Duration = Duration::from_secs(15);
-const LOOK_EVERY: Duration = Duration::from_millis(250);
+pub(crate) const LOOK_EVERY: Duration = Duration::from_millis(250);
+/// How long an app that runs without a window on screen gets to show one.
+const STARTING_WAIT: Duration = Duration::from_secs(5);
+
+fn wait_on_screen<T>(look: &impl Fn() -> Presence<T>, wait: Duration) -> Option<T> {
+    let deadline = Instant::now() + wait;
+    loop {
+        std::thread::sleep(LOOK_EVERY.min(wait));
+        if let Presence::OnScreen(found) = look() {
+            return Some(found);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+    }
+}
 
 /// Built-in apps whose window runs under another program than the one that
 /// starts them: (the names people use, the window's program, the starter).
-const LAUNCHERS: &[(&[&str], &str, &str)] = &[(
-    &["calc", "calculator", "calculatorapp"],
-    "CalculatorApp",
-    "calc",
-)];
+const LAUNCHERS: &[(&[&str], &str, &str)] = &[
+    (
+        &["calc", "calculator", "calculatorapp"],
+        "CalculatorApp",
+        "calc",
+    ),
+    (
+        &["paint", "mspaint", "microsoft paint"],
+        "mspaint",
+        "mspaint",
+    ),
+    (
+        &["file explorer", "explorer", "files"],
+        "explorer",
+        "explorer",
+    ),
+    (&["command prompt"], "cmd", "cmd"),
+];
 
 /// What `--private NAME` binds to: the program whose window it is.
 pub fn window_name(name: &str) -> &str {
     launcher(name).map_or(name, |(_, window, _)| window)
+}
+
+/// The app's name in what the model wrote: up to the first quote after
+/// it (`"Weather" ???` and `Weather"open "Weather`, two lines run together,
+/// are Weather), trimmed.
+pub fn app_name(written: &str) -> &str {
+    let written = written.trim();
+    let rest = written.strip_prefix('"').unwrap_or(written);
+    rest.split_once('"').map_or(rest, |(name, _)| name).trim()
+}
+
+/// Pages of Settings by the names the model uses, as Windows opens them.
+const SETTINGS_PAGES: &[(&[&str], &str)] = &[
+    (
+        &["about", "about your pc", "about this pc", "system about"],
+        "ms-settings:about",
+    ),
+    (&["display"], "ms-settings:display"),
+    (&["sound"], "ms-settings:sound"),
+    (
+        &["bluetooth", "bluetooth & devices"],
+        "ms-settings:bluetooth",
+    ),
+    (
+        &["wi-fi", "wifi", "network", "network & internet"],
+        "ms-settings:network",
+    ),
+    (&["windows update", "update"], "ms-settings:windowsupdate"),
+    (&["apps", "installed apps"], "ms-settings:appsfeatures"),
+    (&["date & time", "date and time"], "ms-settings:dateandtime"),
+];
+
+/// The Settings page link for `name` ("About your PC", "Display settings").
+pub fn settings_page(name: &str) -> Option<&'static str> {
+    let lower = name.trim().to_lowercase();
+    let page = lower.strip_suffix(" settings").unwrap_or(&lower).trim();
+    SETTINGS_PAGES
+        .iter()
+        .find(|(names, _)| names.contains(&page))
+        .map(|(_, link)| *link)
 }
 
 /// What to start for `--private NAME`.
@@ -67,7 +135,10 @@ pub fn find_or_open<T>(
 ) -> Result<T, String> {
     match look() {
         Presence::OnScreen(found) => return Ok(found),
-        Presence::Hidden => return Err(hidden(name)),
+        // Maybe still starting: its window may not be drawn yet.
+        Presence::Hidden => {
+            return wait_on_screen(&look, STARTING_WAIT.min(wait)).ok_or_else(|| hidden(name));
+        }
         Presence::NotRunning => open()?,
     }
     let deadline = Instant::now() + wait;
@@ -112,6 +183,84 @@ pub fn resolve(name: &str, places: &Places) -> Option<PathBuf> {
 /// The registered full path of a program file, if any.
 pub type AppPaths = Box<dyn Fn(&str) -> Option<PathBuf>>;
 
+/// The Start menu shortcut for `name`: its file name equal to `name`, else
+/// the shortest one that contains it (`word` finds `Microsoft Word`).
+pub fn start_menu_shortcut(name: &str, folders: &[PathBuf]) -> Option<PathBuf> {
+    let want = name.trim().to_lowercase();
+    if want.is_empty() {
+        return None;
+    }
+    let mut shortcuts = Vec::new();
+    for folder in folders {
+        collect_shortcuts(folder, 0, &mut shortcuts);
+    }
+    let stems: Vec<String> = shortcuts
+        .iter()
+        .map(|p| {
+            p.file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        })
+        .collect();
+    best_match(name, &stems).map(|i| shortcuts[i].clone())
+}
+
+/// Which window title is the app `name`'s: the title equal to it, else
+/// one that ends in " - name" (a document in the app, as Windows titles
+/// them), ignoring case. A title that only contains the name is not the
+/// app's: "notepad tips - Microsoft Edge" is Edge, and taking it for
+/// Notepad would skip opening Notepad.
+pub fn title_match(name: &str, titles: &[String]) -> Option<usize> {
+    let want = name.trim().to_lowercase();
+    if want.is_empty() {
+        return None;
+    }
+    let suffix = format!(" - {want}");
+    let lower: Vec<String> = titles.iter().map(|t| t.to_lowercase()).collect();
+    lower
+        .iter()
+        .position(|t| *t == want)
+        .or_else(|| lower.iter().position(|t| t.ends_with(&suffix)))
+}
+
+/// Which of `names` equals `name`, ignoring case.
+pub fn exact_match(name: &str, names: &[String]) -> Option<usize> {
+    let want = name.trim().to_lowercase();
+    names.iter().position(|n| n.trim().to_lowercase() == want)
+}
+
+/// Which of `names` is `name`: the one equal to it, else the shortest one
+/// that contains it, ignoring case.
+pub fn best_match(name: &str, names: &[String]) -> Option<usize> {
+    let want = name.trim().to_lowercase();
+    if want.is_empty() {
+        return None;
+    }
+    let lower: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
+    lower.iter().position(|n| *n == want).or_else(|| {
+        (0..lower.len())
+            .filter(|&i| lower[i].contains(&want))
+            .min_by_key(|&i| lower[i].len())
+    })
+}
+
+fn collect_shortcuts(folder: &Path, depth: usize, found: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() && depth < 3 {
+            collect_shortcuts(&path, depth + 1, found);
+        } else if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
+        {
+            found.push(path);
+        }
+    }
+}
+
 /// Where programs are looked up.
 pub struct Places {
     /// App Paths: the registered full path of `file`, if any.
@@ -132,7 +281,7 @@ impl Places {
 }
 
 #[cfg(windows)]
-pub use windows_impl::{look, open, places};
+pub use windows_impl::{look, open, open_named, places, process_to_front, switch_or_open};
 
 #[cfg(windows)]
 mod windows_impl {
@@ -227,6 +376,270 @@ mod windows_impl {
         }
     }
 
+    /// `open "Name"` from the brain: a program found by full path, else a
+    /// Start menu shortcut by that name. Drive brings it to the front.
+    /// `open "Name"`: switch to the app if a window of it is showing, else
+    /// open it. In Drive its window is brought to the front, so the next
+    /// screenshot shows it (Windows opens a program started by a process
+    /// in the background behind the window in front).
+    use std::time::{Duration, Instant};
+
+    use windows::Win32::Foundation::HWND;
+
+    pub fn switch_or_open(written: &str, in_front: bool) -> Result<(), String> {
+        let name = super::app_name(written);
+        if let Some(window) = window_titled(name) {
+            if in_front {
+                bring_to_front(window);
+                std::thread::sleep(DRAWING_WAIT);
+            }
+            return Ok(());
+        }
+        open_named(name, in_front)?;
+        if in_front {
+            let deadline = Instant::now() + SHOWING_WAIT;
+            while Instant::now() < deadline {
+                if let Some(window) = window_titled(name) {
+                    bring_to_front(window);
+                    std::thread::sleep(DRAWING_WAIT);
+                    break;
+                }
+                std::thread::sleep(super::LOOK_EVERY);
+            }
+        }
+        Ok(())
+    }
+
+    /// How long a just-opened app gets to show a window titled with its name.
+    const SHOWING_WAIT: Duration = Duration::from_secs(8);
+    /// Then how long it gets to draw. The brain takes a screen that changes
+    /// after a step for an interruption and drops the plan it was making
+    /// (upstream's Windows client never opened apps), so `open` ends once
+    /// the app has drawn.
+    const DRAWING_WAIT: Duration = Duration::from_millis(1500);
+
+    /// A visible top-level window whose title names the app.
+    fn window_titled(name: &str) -> Option<HWND> {
+        let found = app_windows();
+        let titles: Vec<String> = found.iter().map(|w| w.title.clone()).collect();
+        super::title_match(name, &titles).map(|i| found[i].handle)
+    }
+
+    /// Bring the front-most window of process `pid` to the front. Drive acts
+    /// only on its app's own window: one another app covers is out of reach.
+    pub fn process_to_front(pid: u32) {
+        if let Some(window) = app_windows().into_iter().find(|w| w.pid == pid) {
+            bring_to_front(window.handle);
+        }
+    }
+
+    struct AppWindow {
+        handle: HWND,
+        title: String,
+        pid: u32,
+    }
+
+    /// Visible, unowned, titled top-level windows, front-most first.
+    fn app_windows() -> Vec<AppWindow> {
+        use windows::Win32::Foundation::{LPARAM, TRUE};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            EnumWindows, GW_OWNER, GetWindow, GetWindowTextW, GetWindowThreadProcessId,
+            IsWindowVisible,
+        };
+        extern "system" fn each(window: HWND, found: LPARAM) -> windows::core::BOOL {
+            // SAFETY: `found` is the Vec below, alive through EnumWindows;
+            // plain queries of a window handle.
+            unsafe {
+                let found = &mut *(found.0 as *mut Vec<AppWindow>);
+                let owned = GetWindow(window, GW_OWNER).is_ok_and(|o| !o.is_invalid());
+                if IsWindowVisible(window).as_bool() && !owned {
+                    let mut text = [0u16; 256];
+                    let n = GetWindowTextW(window, &mut text);
+                    if n > 0 {
+                        let mut pid = 0;
+                        GetWindowThreadProcessId(window, Some(&mut pid));
+                        found.push(AppWindow {
+                            handle: window,
+                            title: String::from_utf16_lossy(&text[..n as usize]),
+                            pid,
+                        });
+                    }
+                }
+            }
+            TRUE
+        }
+        let mut found: Vec<AppWindow> = Vec::new();
+        // SAFETY: the callback only uses `found`, which outlives the call.
+        let _ = unsafe { EnumWindows(Some(each), LPARAM(&mut found as *mut _ as isize)) };
+        found
+    }
+
+    /// Restore and activate `window`. A process that is not in front may
+    /// not take the foreground, so glide joins the input of the thread that
+    /// is in front for the moment it switches, as the shell's switcher does.
+    fn bring_to_front(window: HWND) {
+        use windows::Win32::System::Threading::GetCurrentThreadId;
+        use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, SW_RESTORE,
+            SetForegroundWindow, ShowWindow,
+        };
+        // SAFETY: plain window calls; the input join is undone below.
+        unsafe {
+            if IsIconic(window).as_bool() {
+                let _ = ShowWindow(window, SW_RESTORE);
+            }
+            let front = GetWindowThreadProcessId(GetForegroundWindow(), None);
+            let ours = GetCurrentThreadId();
+            let joined = front != 0
+                && front != ours
+                && windows::Win32::System::Threading::AttachThreadInput(ours, front, true)
+                    .as_bool();
+            let _ = BringWindowToTop(window);
+            let _ = SetForegroundWindow(window);
+            let _ = SetFocus(Some(window));
+            if joined {
+                let _ = windows::Win32::System::Threading::AttachThreadInput(ours, front, false);
+            }
+        }
+    }
+
+    pub fn open_named(name: &str, in_front: bool) -> Result<(), String> {
+        let name = super::app_name(name);
+        let program = super::program_name(name);
+        if let Some(path) = super::resolve(program, &places()) {
+            return open(&path, in_front);
+        }
+        // The Start menu's app list holds every app Start shows, Store apps
+        // (Clock, Weather, Settings) included. Its exact name wins
+        // ("Settings", not "WSL Settings"), then a Settings page by name
+        // ("Sound" is the Sound page, not Sound Recorder), then the shortest
+        // name that contains it. The shortcut files are the fallback if the
+        // list cannot be read.
+        let Ok(apps) = on_shell_thread(start_menu_apps) else {
+            if let Some(shortcut) = super::start_menu_shortcut(name, &start_menu_folders()) {
+                return shell_open(shortcut.into_os_string());
+            }
+            return open_settings_page(name);
+        };
+        let names: Vec<String> = apps.iter().map(|(name, _)| name.clone()).collect();
+        let app = |i: usize| format!(r"shell:AppsFolder\{}", apps[i].1).into();
+        if let Some(i) = super::exact_match(name, &names) {
+            return shell_open(app(i));
+        }
+        if super::settings_page(name).is_some() {
+            return open_settings_page(name);
+        }
+        match super::best_match(name, &names) {
+            Some(i) => shell_open(app(i)),
+            None => open_settings_page(name),
+        }
+    }
+
+    /// The Settings page named `name`, or the error for an unknown app.
+    fn open_settings_page(name: &str) -> Result<(), String> {
+        if let Some(page) = super::settings_page(name) {
+            return shell_open(page.into());
+        }
+        Err(format!(
+            "bad_command: no app named {name:?} found; open it from Start instead"
+        ))
+    }
+
+    /// The Start menu's apps: each one's name and the id it opens by.
+    fn start_menu_apps() -> Result<Vec<(String, String)>, String> {
+        use windows::Win32::System::Com::CoTaskMemFree;
+        use windows::Win32::UI::Shell::{
+            BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, KF_FLAG_DEFAULT,
+            SHGetKnownFolderItem, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
+        };
+        let text = |item: &IShellItem, kind| -> Option<String> {
+            // SAFETY: the returned string is ours to free, once.
+            unsafe {
+                let raw = item.GetDisplayName(kind).ok()?;
+                let value = raw.to_string().ok();
+                CoTaskMemFree(Some(raw.0 as *const _));
+                value
+            }
+        };
+        // SAFETY: COM calls on a thread set up for the shell (on_shell_thread).
+        unsafe {
+            let folder: IShellItem =
+                SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None)
+                    .map_err(|e| e.message())?;
+            let items: IEnumShellItems = folder
+                .BindToHandler(None, &BHID_EnumItems)
+                .map_err(|e| e.message())?;
+            let mut apps = Vec::new();
+            loop {
+                let mut one = [None];
+                if items.Next(&mut one, None).is_err() {
+                    break;
+                }
+                let Some(item) = one[0].take() else { break };
+                if let (Some(name), Some(id)) = (
+                    text(&item, SIGDN_NORMALDISPLAY),
+                    text(&item, SIGDN_PARENTRELATIVEPARSING),
+                ) {
+                    apps.push((name, id));
+                }
+            }
+            Ok(apps)
+        }
+    }
+
+    /// Run `work` on a thread of its own set up for the shell (its COM
+    /// calls need a single-threaded apartment).
+    fn on_shell_thread<R: Send + 'static>(
+        work: impl FnOnce() -> Result<R, String> + Send + 'static,
+    ) -> Result<R, String> {
+        std::thread::spawn(move || {
+            use windows::Win32::System::Com::{
+                COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+            };
+            // SAFETY: COM set up and torn down on this thread.
+            let _ =
+                unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+            let result = work();
+            // SAFETY: as above.
+            unsafe { CoUninitialize() };
+            result
+        })
+        .join()
+        .map_err(|_| "the launcher thread failed".to_string())?
+    }
+
+    fn start_menu_folders() -> Vec<PathBuf> {
+        ["APPDATA", "ProgramData"]
+            .iter()
+            .filter_map(std::env::var_os)
+            .map(|base| Path::new(&base).join(r"Microsoft\Windows\Start Menu\Programs"))
+            .collect()
+    }
+
+    /// Open `file` (a shortcut, or a `shell:AppsFolder` id) as Explorer would.
+    fn shell_open(file: std::ffi::OsString) -> Result<(), String> {
+        let shown = file.to_string_lossy().into_owned();
+        on_shell_thread(move || {
+            use windows::Win32::UI::Shell::{
+                SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
+            };
+            use windows::core::{PCWSTR, w};
+            let file = HSTRING::from(file.as_os_str());
+            let mut info = SHELLEXECUTEINFOW {
+                cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+                fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
+                lpVerb: w!("open"),
+                lpFile: PCWSTR(file.as_ptr()),
+                nShow: SW_SHOWNORMAL.0,
+                ..Default::default()
+            };
+            // SAFETY: `info` and the strings it points to outlive the call.
+            unsafe { ShellExecuteExW(&mut info) }.map_err(|e| e.message())
+        })
+        .map_err(|e| format!("could not open {shown}: {e}"))
+    }
+
     pub fn places() -> Places {
         let mut folders = Vec::new();
         folders.extend(system32());
@@ -305,12 +718,31 @@ mod tests {
     }
 
     #[test]
+    fn a_starting_app_gets_time_to_show_its_window() {
+        let looks = Cell::new(0);
+        let found = find_or_open(
+            "notes",
+            || {
+                looks.set(looks.get() + 1);
+                if looks.get() < 3 {
+                    Presence::Hidden
+                } else {
+                    Presence::OnScreen(7)
+                }
+            },
+            || panic!("opened a second copy"),
+            WINDOW_WAIT,
+        );
+        assert_eq!(found, Ok(7));
+    }
+
+    #[test]
     fn a_minimized_app_is_not_opened_a_second_time() {
         let found: Result<i32, _> = find_or_open(
             "notes",
             || Presence::Hidden,
             || panic!("opened a second copy"),
-            WINDOW_WAIT,
+            Duration::from_millis(300),
         );
         assert!(found.unwrap_err().contains("minimized"));
     }
@@ -398,6 +830,74 @@ mod tests {
         let folder = folder_with("relative", "other.exe");
         assert_eq!(resolve("planted", &places_in(&folder)), None);
         assert_eq!(resolve(r"sub\notes", &places_in(&folder)), None);
+    }
+
+    #[test]
+    fn a_window_is_the_apps_by_its_whole_title_or_a_document_suffix() {
+        let titles: Vec<String> = [
+            "notepad tips - Microsoft Edge",
+            "scratch.txt - Notepad",
+            "Character Map",
+            "Settings",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(title_match("notepad", &titles), Some(1));
+        assert_eq!(title_match("character map", &titles), Some(2));
+        assert_eq!(title_match("Settings", &titles), Some(3));
+        assert_eq!(title_match("Weather", &titles), None);
+        let only_edge = vec!["notepad tips - Microsoft Edge".to_string()];
+        assert_eq!(title_match("notepad", &only_edge), None);
+    }
+
+    #[test]
+    fn the_app_name_is_the_quoted_part_of_what_the_model_wrote() {
+        assert_eq!(app_name(r#""Weather" ???"#), "Weather");
+        assert_eq!(app_name(r#""Character Map""#), "Character Map");
+        assert_eq!(app_name("  Notepad "), "Notepad");
+        assert_eq!(app_name(r#""Paint"#), "Paint");
+        assert_eq!(app_name(r#"Weather"open "Weather"#), "Weather");
+    }
+
+    #[test]
+    fn settings_pages_open_by_the_names_the_model_uses() {
+        assert_eq!(settings_page("About your PC"), Some("ms-settings:about"));
+        assert_eq!(
+            settings_page("Display settings"),
+            Some("ms-settings:display")
+        );
+        assert_eq!(settings_page("Calculator"), None);
+    }
+
+    #[test]
+    fn an_app_is_matched_by_its_whole_name_first_then_the_shortest_containing_it() {
+        let names: Vec<String> = [
+            "Clock",
+            "Alarms & Clock",
+            "Weather",
+            "Microsoft Weather Pro",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(best_match("clock", &names), Some(0));
+        assert_eq!(best_match("weather", &names), Some(2));
+        assert_eq!(best_match("alarms", &names), Some(1));
+        assert_eq!(best_match("pro", &names), Some(3));
+        assert_eq!(best_match("mail", &names), None);
+        assert_eq!(best_match("  ", &names), None);
+    }
+
+    #[test]
+    fn start_menu_shortcuts_are_found_by_their_name() {
+        let folder = folder_with("lnk", "Microsoft Word.lnk");
+        std::fs::write(folder.join("Word Viewer Tools.lnk"), b"").unwrap();
+        let found = |name| start_menu_shortcut(name, std::slice::from_ref(&folder));
+        assert_eq!(
+            found("microsoft word"),
+            Some(folder.join("Microsoft Word.lnk"))
+        );
+        assert_eq!(found("word"), Some(folder.join("Microsoft Word.lnk")));
+        assert_eq!(found("excel"), None);
     }
 
     #[test]
