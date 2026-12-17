@@ -4,6 +4,7 @@
 
 #[cfg(windows)]
 pub mod desktop;
+pub mod open_app;
 pub mod owner;
 pub mod task;
 
