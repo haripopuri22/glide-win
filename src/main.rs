@@ -11,6 +11,7 @@ fn main() {
         Ok(Request::Mic { seconds, out }) => glide::mic_test::run(seconds, out),
         Ok(Request::Talk { speech, client }) => glide::run_talk::run(&speech, &client),
         Ok(Request::App { client }) => glide::run_app::run(&client),
+        Ok(Request::Mcp { python }) => glide::run_mcp::run(python),
         Ok(Request::Client) => glide::run_typed::run(&args),
         Err(usage) => {
             eprintln!("{usage}");

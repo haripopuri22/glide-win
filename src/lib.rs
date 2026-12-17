@@ -12,6 +12,7 @@ pub mod model;
 pub mod overlay;
 pub mod run_app;
 pub mod run_brain;
+pub mod run_mcp;
 pub mod run_talk;
 pub mod run_typed;
 pub mod session;
