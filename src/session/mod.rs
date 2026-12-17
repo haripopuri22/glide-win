@@ -2,12 +2,13 @@
 //! backends, run by glide so it can send speech, and later draw where it
 //! acts and ask consent for Drive.
 
+pub mod confirm;
 #[cfg(windows)]
 pub mod desktop;
-pub mod no_terminal_typing;
 pub mod open_app;
 pub mod options;
 pub mod owner;
+pub mod safe_typing;
 pub mod task;
 
 pub use task::Ask;

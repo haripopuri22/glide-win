@@ -11,10 +11,14 @@ use freefall_client_core::transport::WsTransport;
 use freefall_client_core::{Client, ClientConfig};
 use freefall_windows::{CLIENT_NAME, disclosure, win};
 
-use super::no_terminal_typing::{NoTerminalTyping, terminal_in_front};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use super::confirm::{Confirming, ask_in_a_box, ignore_answer_clicks};
 use super::open_app;
 use super::options::TaskOptions;
 use super::owner::{OwnerProof, OwnerToken};
+use super::safe_typing::{SafeTyping, typing_refused, window_in_front};
 use super::task::{Ask, Shared, run_task, stay_connected};
 use crate::brain::announced_owner;
 use crate::overlay::{Overlay, ShowingInput};
@@ -41,7 +45,7 @@ pub fn stay(a: &Args, mut output: impl FnMut(String)) -> Result<(), String> {
     stay_connected(&mut client, FRAME_EVERY, || true, output)
 }
 
-type Connection = Shared<OwnerProof<WsTransport>>;
+type Connection = Shared<Confirming<OwnerProof<WsTransport>>>;
 
 /// A started session with a first frame sent: the client, its connection,
 /// and the session id. `drive_consent` is the user's explicit yes to Drive.
@@ -70,7 +74,9 @@ fn start(
     }
     if a.mode == Mode::Drive && target.is_none() {
         let input = std::mem::replace(&mut backends.input, Box::new(NoInput));
-        backends.input = Box::new(NoTerminalTyping::new(input, terminal_in_front));
+        // The window the task came from (terminal, editor, the popover).
+        let start = window_in_front();
+        backends.input = Box::new(SafeTyping::new(input, move || typing_refused(start)));
     }
     let monitor = win::monitor::Monitor::start()?;
     let mut config = ClientConfig::new(CLIENT_NAME);
@@ -91,10 +97,25 @@ fn start(
         };
     }
     let transport = WsTransport::connect(&a.brain, CONNECT)?;
-    let connection = Shared::new(OwnerProof::new(transport, owner_token(&a.brain)?));
+    let proven = OwnerProof::new(transport, owner_token(&a.brain)?);
+    // The brain's confirmations go to the user; the click that answers one
+    // is theirs, not a takeover.
+    let asked = Arc::new(AtomicBool::new(false));
+    let connection = Shared::new(Confirming::new(
+        proven,
+        Box::new(ask_in_a_box),
+        asked.clone(),
+    ));
     let mut client = Client::new(config, connection.clone(), backends);
     // The session owns the monitor; its hooks come off when the session ends.
-    client.set_user_monitor(Box::new(move || monitor.drain()));
+    if matches!(a.mode, Mode::Background | Mode::Drive) {
+        let in_front = a.mode == Mode::Drive;
+        client.set_opener(Box::new(move |name| open_app::open_named(name, in_front)));
+    }
+    client.set_user_monitor(Box::new(ignore_answer_clicks(
+        move || monitor.drain(),
+        asked,
+    )));
     let created = client.start(CONNECT)?;
     output(format!(
         "session {} with {}",

@@ -17,11 +17,24 @@ const LOOK_EVERY: Duration = Duration::from_millis(250);
 
 /// Built-in apps whose window runs under another program than the one that
 /// starts them: (the names people use, the window's program, the starter).
-const LAUNCHERS: &[(&[&str], &str, &str)] = &[(
-    &["calc", "calculator", "calculatorapp"],
-    "CalculatorApp",
-    "calc",
-)];
+const LAUNCHERS: &[(&[&str], &str, &str)] = &[
+    (
+        &["calc", "calculator", "calculatorapp"],
+        "CalculatorApp",
+        "calc",
+    ),
+    (
+        &["paint", "mspaint", "microsoft paint"],
+        "mspaint",
+        "mspaint",
+    ),
+    (
+        &["file explorer", "explorer", "files"],
+        "explorer",
+        "explorer",
+    ),
+    (&["command prompt"], "cmd", "cmd"),
+];
 
 /// What `--private NAME` binds to: the program whose window it is.
 pub fn window_name(name: &str) -> &str {
@@ -112,6 +125,51 @@ pub fn resolve(name: &str, places: &Places) -> Option<PathBuf> {
 /// The registered full path of a program file, if any.
 pub type AppPaths = Box<dyn Fn(&str) -> Option<PathBuf>>;
 
+/// The Start menu shortcut for `name`: its file name equal to `name`, else
+/// the shortest one that contains it (`word` finds `Microsoft Word`).
+pub fn start_menu_shortcut(name: &str, folders: &[PathBuf]) -> Option<PathBuf> {
+    let want = name.trim().to_lowercase();
+    if want.is_empty() {
+        return None;
+    }
+    let mut shortcuts = Vec::new();
+    for folder in folders {
+        collect_shortcuts(folder, 0, &mut shortcuts);
+    }
+    let stem = |p: &PathBuf| {
+        p.file_stem()
+            .map(|s| s.to_string_lossy().to_lowercase())
+            .unwrap_or_default()
+    };
+    shortcuts
+        .iter()
+        .find(|p| stem(p) == want)
+        .or_else(|| {
+            shortcuts
+                .iter()
+                .filter(|p| stem(p).contains(&want))
+                .min_by_key(|p| stem(p).len())
+        })
+        .cloned()
+}
+
+fn collect_shortcuts(folder: &Path, depth: usize, found: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() && depth < 3 {
+            collect_shortcuts(&path, depth + 1, found);
+        } else if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
+        {
+            found.push(path);
+        }
+    }
+}
+
 /// Where programs are looked up.
 pub struct Places {
     /// App Paths: the registered full path of `file`, if any.
@@ -132,7 +190,7 @@ impl Places {
 }
 
 #[cfg(windows)]
-pub use windows_impl::{look, open, places};
+pub use windows_impl::{look, open, open_named, places};
 
 #[cfg(windows)]
 mod windows_impl {
@@ -225,6 +283,63 @@ mod windows_impl {
                 e.message()
             )),
         }
+    }
+
+    /// `open "Name"` from the brain: a program found by full path, else a
+    /// Start menu shortcut by that name. Drive brings it to the front.
+    pub fn open_named(name: &str, in_front: bool) -> Result<(), String> {
+        let program = super::program_name(name);
+        if let Some(path) = super::resolve(program, &places()) {
+            return open(&path, in_front);
+        }
+        let shortcut =
+            super::start_menu_shortcut(name, &start_menu_folders()).ok_or_else(|| {
+                format!("bad_command: no app named {name:?} found; open it from Start instead")
+            })?;
+        open_shortcut(&shortcut)
+    }
+
+    fn start_menu_folders() -> Vec<PathBuf> {
+        ["APPDATA", "ProgramData"]
+            .iter()
+            .filter_map(std::env::var_os)
+            .map(|base| Path::new(&base).join(r"Microsoft\Windows\Start Menu\Programs"))
+            .collect()
+    }
+
+    /// Start a Start menu shortcut as Explorer would, on a thread of its own
+    /// set up for the shell (ShellExecuteEx needs a single-threaded one).
+    fn open_shortcut(shortcut: &Path) -> Result<(), String> {
+        let owned = shortcut.to_path_buf();
+        std::thread::spawn(move || {
+            use windows::Win32::System::Com::{
+                COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+            };
+            use windows::Win32::UI::Shell::{
+                SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
+            };
+            use windows::core::{PCWSTR, w};
+            let file = HSTRING::from(owned.as_os_str());
+            // SAFETY: COM set up and torn down on this thread; `info` and
+            // the strings it points to outlive the call.
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+                let mut info = SHELLEXECUTEINFOW {
+                    cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+                    fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
+                    lpVerb: w!("open"),
+                    lpFile: PCWSTR(file.as_ptr()),
+                    nShow: SW_SHOWNORMAL.0,
+                    ..Default::default()
+                };
+                let started = ShellExecuteExW(&mut info).map_err(|e| e.message());
+                CoUninitialize();
+                started
+            }
+        })
+        .join()
+        .map_err(|_| "the launcher thread failed".to_string())?
+        .map_err(|e| format!("could not open {}: {e}", shortcut.display()))
     }
 
     pub fn places() -> Places {
@@ -398,6 +513,19 @@ mod tests {
         let folder = folder_with("relative", "other.exe");
         assert_eq!(resolve("planted", &places_in(&folder)), None);
         assert_eq!(resolve(r"sub\notes", &places_in(&folder)), None);
+    }
+
+    #[test]
+    fn start_menu_shortcuts_are_found_by_their_name() {
+        let folder = folder_with("lnk", "Microsoft Word.lnk");
+        std::fs::write(folder.join("Word Viewer Tools.lnk"), b"").unwrap();
+        let found = |name| start_menu_shortcut(name, std::slice::from_ref(&folder));
+        assert_eq!(
+            found("microsoft word"),
+            Some(folder.join("Microsoft Word.lnk"))
+        );
+        assert_eq!(found("word"), Some(folder.join("Microsoft Word.lnk")));
+        assert_eq!(found("excel"), None);
     }
 
     #[test]
