@@ -478,7 +478,7 @@ fn start_task(
 ) -> Result<TaskProcess, String> {
     let sender = Mutex::new(sender);
     let window_id = window.0 as isize;
-    TaskProcess::start(&glide_exe(), &request.arguments(), move |event| {
+    TaskProcess::start(&super::glide_exe(), &request.arguments(), move |event| {
         if let Ok(sender) = sender.lock() {
             let _ = sender.send(event);
         }
@@ -493,14 +493,6 @@ fn start_task(
         };
     })
     .map_err(|e| format!("cannot start glide.exe: {e}"))
-}
-
-/// `glide.exe`, next to this program.
-fn glide_exe() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("glide.exe")))
-        .unwrap_or_else(|| PathBuf::from("glide.exe"))
 }
 
 fn stop_task() {

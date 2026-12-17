@@ -33,6 +33,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
+use super::agents::{self, AgentSession};
 use super::popover;
 use super::status::{BrainStatus, failure_message};
 use super::talk_key::{self, HOTKEY_ID, KEYS, RELEASE_TIMER, Talked};
@@ -51,6 +52,8 @@ const WATCH_EVERY_MS: u32 = 2_000;
 const MENU_OPEN_POPOVER: usize = 1;
 const MENU_OPEN_LOG: usize = 2;
 const MENU_QUIT: usize = 3;
+const MENU_AGENTS: usize = 4;
+const MENU_OPEN_AGENTS_LOG: usize = 5;
 /// The Model submenu's items are this plus their place in `MODELS`.
 const MENU_FIRST_MODEL: usize = 100;
 
@@ -67,6 +70,12 @@ struct Tray {
     taskbar_created: u32,
     /// Whether hold-to-talk is on, for the menu.
     talk_line: String,
+    /// Whether other agents may work through glide (saved in settings).
+    agents_on: bool,
+    /// The app session they work through, while the brain is ready.
+    agents: Option<AgentSession>,
+    /// Why that session ended, until it is turned on again.
+    agents_note: Option<String>,
 }
 
 thread_local! {
@@ -130,6 +139,9 @@ fn open() -> Result<(), String> {
             brain_result,
             taskbar_created,
             talk_line,
+            agents_on: Settings::load(&settings_file()).agents,
+            agents: None,
+            agents_note: None,
         })
     });
     // At sign-in the taskbar may not be there yet: the timer and
@@ -252,6 +264,7 @@ extern "system" fn window_procedure(
         }
         WM_TIMER if wparam.0 == WATCH_TIMER => {
             watch_brain();
+            watch_agents();
             show_icon_if_missing();
             LRESULT(0)
         }
@@ -287,6 +300,59 @@ fn take_brain_result() {
         Err(reason) => BrainStatus::Failed { reason },
     };
     set_status(status);
+    start_agents_if_on();
+}
+
+/// Connect the app session for other agents, if they may use glide and the
+/// brain is ready.
+fn start_agents_if_on() {
+    let Some(Some(url)) = with_tray(|tray| match (&tray.status, &tray.agents) {
+        (BrainStatus::Ready { url }, None) if tray.agents_on => Some(url.clone()),
+        _ => None,
+    }) else {
+        return;
+    };
+    match AgentSession::start(&url) {
+        Ok(session) => {
+            with_tray(|tray| {
+                tray.agents = Some(session);
+                tray.agents_note = None;
+            });
+        }
+        Err(e) => show_error(&format!("glide cannot connect for other agents: {e}")),
+    }
+}
+
+/// An app session that ended (Esc twice, no frames, the brain closed) is
+/// not restarted: the menu says so until the user turns it on again.
+fn watch_agents() {
+    with_tray(|tray| {
+        let status = tray.agents.as_mut()?.ended()?;
+        tray.agents = None;
+        tray.agents_on = false;
+        tray.agents_note = Some(format!("Agents: stopped ({status}); see the agents' log"));
+        Some(())
+    });
+}
+
+/// Turn other agents' access on or off, and save the choice.
+fn toggle_agents() {
+    let Some(on) = with_tray(|tray| {
+        tray.agents_on = !tray.agents_on;
+        tray.agents_note = None;
+        if !tray.agents_on {
+            tray.agents = None;
+        }
+        tray.agents_on
+    }) else {
+        return;
+    };
+    let mut settings = Settings::load(&settings_file());
+    settings.agents = on;
+    if let Err(e) = settings.save(&settings_file()) {
+        show_error(&format!("glide could not save this choice: {e}"));
+    }
+    start_agents_if_on();
 }
 
 /// A brain that was ready and has stopped is a failure the user should see.
@@ -298,6 +364,7 @@ fn watch_brain() {
     })
     .flatten();
     if let Some(status) = ended {
+        with_tray(|tray| tray.agents = None);
         set_status(BrainStatus::Failed {
             reason: format!("the brain stopped ({status})"),
         });
@@ -390,15 +457,24 @@ fn is_taskbar_created(message: u32) -> bool {
 }
 
 fn show_menu(window: HWND) {
-    let Some((status_line, current, starting, talk_line)) = with_tray(|tray| {
-        let starting = tray.status == BrainStatus::Starting;
-        (
-            tray.status.menu_line(),
-            tray.model,
-            starting,
-            tray.talk_line.clone(),
-        )
-    }) else {
+    let Some((status_line, current, starting, talk_line, agents_on, agents_line)) =
+        with_tray(|tray| {
+            let starting = tray.status == BrainStatus::Starting;
+            let agents_line = if tray.agents.is_some() {
+                Some("Agents can see your screen (dry-run first)".to_string())
+            } else {
+                tray.agents_note.clone()
+            };
+            (
+                tray.status.menu_line(),
+                tray.model,
+                starting,
+                tray.talk_line.clone(),
+                tray.agents_on,
+                agents_line,
+            )
+        })
+    else {
         return;
     };
     let model_names: Vec<HSTRING> = MODELS
@@ -413,6 +489,10 @@ fn show_menu(window: HWND) {
         let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(status_text.as_ptr()));
         let talk_text = HSTRING::from(talk_line);
         let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(talk_text.as_ptr()));
+        let agents_text = agents_line.map(HSTRING::from);
+        if let Some(text) = &agents_text {
+            let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(text.as_ptr()));
+        }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN_POPOVER, w!("Open glide"));
         if let Ok(models) = CreatePopupMenu() {
@@ -440,7 +520,26 @@ fn show_menu(window: HWND) {
             // The submenu is destroyed with the menu.
             let _ = AppendMenuW(menu, flags, models.0 as usize, w!("Model"));
         }
+        let agents_flags = if agents_on {
+            MF_STRING | MF_CHECKED
+        } else {
+            MF_STRING
+        };
+        let _ = AppendMenuW(
+            menu,
+            agents_flags,
+            MENU_AGENTS,
+            w!("Let Claude Code and other agents use glide"),
+        );
         let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN_LOG, w!("Open the brain's log"));
+        if agents_on {
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                MENU_OPEN_AGENTS_LOG,
+                w!("Open the agents' log"),
+            );
+        }
         let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("Quit glide"));
         let mut cursor = POINT::default();
         let _ = GetCursorPos(&mut cursor);
@@ -462,6 +561,8 @@ fn show_menu(window: HWND) {
     match chosen {
         MENU_OPEN_POPOVER => show_popover(),
         MENU_OPEN_LOG => open_file(run_brain::log_file()),
+        MENU_AGENTS => toggle_agents(),
+        MENU_OPEN_AGENTS_LOG => open_file(agents::log_file()),
         id if (MENU_FIRST_MODEL..MENU_FIRST_MODEL + MODELS.len()).contains(&id) => {
             switch_model(&MODELS[id - MENU_FIRST_MODEL]);
         }
@@ -494,12 +595,15 @@ fn switch_model(model: &'static Model) {
     if unchanged || starting {
         return;
     }
-    let saved = Settings {
-        model: Some(model.spec.to_string()),
-    }
-    .save(&settings_file());
-    // Stop the old brain before the new one opens the log.
-    with_tray(|tray| tray.brain = None);
+    let mut settings = Settings::load(&settings_file());
+    settings.model = Some(model.spec.to_string());
+    let saved = settings.save(&settings_file());
+    // Stop the old brain before the new one opens the log; its app session
+    // goes with it and reconnects to the new one.
+    with_tray(|tray| {
+        tray.agents = None;
+        tray.brain = None;
+    });
     let models = BrainModels::new(
         Some(model.spec),
         FreefallConfig::from_environment(),
