@@ -6,6 +6,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::announce::Announcement;
 use super::launch::{Endpoint, Launch};
 
 const POLL_EVERY: Duration = Duration::from_millis(50);
@@ -18,6 +19,8 @@ pub struct BrainProcess {
     endpoint: Endpoint,
     /// Ends the brain and what it started when glide ends, however it ends.
     group: Group,
+    /// Dropped after the brain is stopped (fields drop after `drop`).
+    announcement: Option<Announcement>,
 }
 
 #[derive(Debug)]
@@ -76,9 +79,17 @@ impl BrainProcess {
             child,
             endpoint: launch.endpoint,
             group,
+            announcement: None,
         };
         brain.wait_until_listening(&launch.log_file, timeout)?;
         Ok(brain)
+    }
+
+    /// Tell other glide commands, through `file`, that this brain runs,
+    /// until it ends.
+    pub fn announce(&mut self, file: &Path) -> io::Result<()> {
+        self.announcement = Some(Announcement::publish(file, self.endpoint.port)?);
+        Ok(())
     }
 
     pub fn endpoint(&self) -> Endpoint {

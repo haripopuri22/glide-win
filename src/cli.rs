@@ -28,6 +28,10 @@ pub enum Request {
     App {
         client: Vec<String>,
     },
+    /// Freefall's MCP server over stdio, pointed at glide's brain.
+    Mcp {
+        python: Option<PathBuf>,
+    },
     /// Anything else goes to the Freefall Windows client unchanged.
     Client,
 }
@@ -43,12 +47,15 @@ pub const TALK_USAGE: &str = "usage: glide talk (--wav FILE.wav | --record SECON
 
 pub const APP_USAGE: &str = "usage: glide app [--brain URL] [--mode M] [--private APP]";
 
+pub const MCP_USAGE: &str = "usage: glide mcp [--python PATH\\python.exe]";
+
 pub fn parse(args: &[String]) -> Result<Request, String> {
     match args.first().map(String::as_str) {
         Some("--version" | "-V") if args.len() == 1 => Ok(Request::Version),
         Some("brain") => parse_brain(&args[1..]),
         Some("mic") => parse_mic(&args[1..]),
         Some("talk") => parse_talk(&args[1..]),
+        Some("mcp") => parse_mcp(&args[1..]),
         Some("app") => Ok(Request::App {
             client: args[1..].to_vec(),
         }),
@@ -73,6 +80,16 @@ fn parse_brain(mut args: &[String]) -> Result<Request, String> {
 }
 
 /// Takes the speech options out; the rest is the client's to check.
+fn parse_mcp(args: &[String]) -> Result<Request, String> {
+    match args {
+        [] => Ok(Request::Mcp { python: None }),
+        [flag, path] if flag == "--python" => Ok(Request::Mcp {
+            python: Some(PathBuf::from(path)),
+        }),
+        _ => Err(MCP_USAGE.to_string()),
+    }
+}
+
 fn parse_talk(args: &[String]) -> Result<Request, String> {
     let mut speech = None;
     let mut client = Vec::new();

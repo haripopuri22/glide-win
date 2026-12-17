@@ -67,17 +67,27 @@ pub fn start(python: Option<PathBuf>, models: &BrainModels) -> Result<BrainProce
     };
     let port = free_loopback_port().map_err(|e| format!("no free loopback port: {e}"))?;
     let launch = Launch::freefall_serve(&python, Endpoint { port }, models, &log_file());
-    BrainProcess::start(&launch, START_TIMEOUT).map_err(|e| e.to_string())
+    let mut brain = BrainProcess::start(&launch, START_TIMEOUT).map_err(|e| e.to_string())?;
+    // Without it only `glide mcp` misses this brain; the brain still runs.
+    if let Err(e) = brain.announce(&announce_file()) {
+        eprintln!("cannot announce the brain to glide mcp: {e}");
+    }
+    Ok(brain)
+}
+
+/// `%LOCALAPPDATA%\glide\brain.port`: the running brain's port.
+pub fn announce_file() -> PathBuf {
+    crate::data_folder().join("brain.port")
 }
 
 /// The first candidate that exists.
-fn find_python(candidates: &[PathBuf], exists: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+pub fn find_python(candidates: &[PathBuf], exists: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     candidates.iter().find(|path| exists(path)).cloned()
 }
 
 /// The brain bundled next to glide, then the one Freefall's own Windows
 /// installer puts in Program Files.
-fn python_candidates() -> Vec<PathBuf> {
+pub fn python_candidates() -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     if let Some(app_dir) = std::env::current_exe()
         .ok()
@@ -93,7 +103,7 @@ fn python_candidates() -> Vec<PathBuf> {
     candidates
 }
 
-fn no_python_message() -> String {
+pub fn no_python_message() -> String {
     let looked: Vec<String> = python_candidates()
         .iter()
         .map(|p| format!("  {}", p.display()))
