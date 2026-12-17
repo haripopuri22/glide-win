@@ -51,6 +51,17 @@ pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 /// glide-win: starts the app `open "Name"` names; Err says why it could not.
 pub type Opener = Box<dyn FnMut(&str) -> Result<(), String>>;
 
+/// glide-win: the element with keyboard focus, for `client.state.ax_focus`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Focus {
+    pub role: String,
+    pub title: String,
+}
+
+/// glide-win: reads the focused element; given the bound target in Private
+/// mode, whose element alone may be reported.
+pub type FocusReader = Box<dyn FnMut(Option<TargetBinding>) -> Option<Focus>>;
+
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
 
@@ -87,6 +98,8 @@ pub struct Client<T: Transport> {
     pub received: Vec<String>,
     /// glide-win: where each frame changed (`changed_rect`).
     changes: crate::change::ChangeTracker,
+    /// glide-win: sends `client.state.ax_focus` with each frame when set.
+    focus_reader: Option<FocusReader>,
     pub labels: Vec<String>,
     pub results: Vec<CommandResult>,
 }
@@ -118,6 +131,7 @@ impl<T: Transport> Client<T> {
             said: Vec::new(),
             received: Vec::new(),
             changes: Default::default(),
+            focus_reader: None,
             labels: Vec::new(),
             results: Vec::new(),
         }
@@ -251,7 +265,33 @@ impl<T: Transport> Client<T> {
         if let Some(target) = self.binding() {
             self.send_table(target, seq, plan.region, size)?;
         }
+        self.send_focus()?;
         Ok(true)
+    }
+
+    /// glide-win: report what has keyboard focus with each frame. The brain
+    /// asks before a typed space or Return into a focus it cannot name; with
+    /// no element table (full screen) only this report names it. It counts
+    /// once it was read after the last line that moved focus (`after_cmd`).
+    pub fn set_focus_reader(&mut self, reader: FocusReader) {
+        self.focus_reader = Some(reader);
+    }
+
+    fn send_focus(&mut self) -> Result<(), String> {
+        let target = self.binding();
+        let Some(read) = self.focus_reader.as_mut() else {
+            return Ok(());
+        };
+        let after_cmd = self.results.last().map(|r| r.cmd_id.clone());
+        let mut state = json!({ "held": self.b.input.held() });
+        if let Some(focus) = read(target) {
+            let mut reported = json!({ "role": focus.role, "title": focus.title });
+            if let Some(cmd) = after_cmd {
+                reported["after_cmd"] = json!(cmd);
+            }
+            state["ax_focus"] = reported;
+        }
+        self.send(ev::CLIENT_STATE, &state)
     }
 
     fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {

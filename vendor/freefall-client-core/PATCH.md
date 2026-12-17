@@ -2,7 +2,7 @@
 
 Freefall's `freefall-client-core` (MIT, Copyright (c) 2026 Freefall
 contributors), from https://github.com/walidboulanouar/freefall at rev
-2c67a77efcbe2b9241bc88e3819b78595f016530, `clients/core`, with three changes:
+2c67a77efcbe2b9241bc88e3819b78595f016530, `clients/core`, with four changes:
 
 - `src/session.rs`: `Opener` and `Client::set_opener`. Upstream answers
   `open "Name"` with "this client cannot open apps or folders yet" in every
@@ -16,6 +16,10 @@ contributors), from https://github.com/walidboulanouar/freefall at rev
   its size; adds the `jpeg-decoder` crate). Upstream sends none, so the brain takes every
   change for a large one and asks its model whether the plan went stale:
   on a screen with a ticking clock or a busy terminal, every plan stopped.
+- `Focus`, `FocusReader` and `set_focus_reader`: with each frame,
+  `client.state` reports the element with keyboard focus (`ax_focus`, with
+  `after_cmd`), read by the app. Upstream's Windows client reports none,
+  so with the full screen shared the brain asked before every typed space.
 
 Everything else is upstream's code as it was. `Cargo.toml` spells out the
 workspace values it inherited. glide-win builds against this copy through

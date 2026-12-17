@@ -16,6 +16,8 @@ use std::sync::atomic::AtomicBool;
 
 use super::background_typing::{BackgroundTyping, WindowControl};
 use super::confirm::{Confirming, ask_in_a_box, ignore_answer_clicks};
+use super::editable_documents::{self, EditableDocuments};
+use super::fresh_capture::FreshCapture;
 use super::long_scroll::LongScroll;
 use super::open_app;
 use super::options::TaskOptions;
@@ -75,6 +77,14 @@ fn start(
     let mut backends = win::backends(target, a.mode == Mode::Background)?;
     let input = std::mem::replace(&mut backends.input, Box::new(NoInput));
     backends.input = Box::new(LongScroll::new(input));
+    let capture = std::mem::replace(&mut backends.capture, Box::new(NoCapture));
+    backends.capture = Box::new(FreshCapture::new(capture));
+    // Notepad's text area is a Document: listed as the text field it is.
+    let ax = std::mem::replace(&mut backends.ax, Box::new(NoAx));
+    backends.ax = Box::new(EditableDocuments::new(
+        ax,
+        Box::new(editable_documents::writable_documents),
+    ));
     // Multitask: Background typing reaches the control it clicked, while
     // the user keeps working in another app.
     if a.mode == Mode::Background && target.is_some() {
@@ -122,6 +132,7 @@ fn start(
         asked.clone(),
     ));
     let mut client = Client::new(config, connection.clone(), backends);
+    client.set_focus_reader(Box::new(super::focus::focused));
     // The session owns the monitor; its hooks come off when the session ends.
     if matches!(a.mode, Mode::Background | Mode::Drive) {
         let in_front = a.mode == Mode::Drive;
@@ -178,6 +189,54 @@ fn find_target(name: &str, mode: Mode) -> Result<TargetBinding, String> {
         },
         open_app::WINDOW_WAIT,
     )
+}
+
+/// Stands in for the capture backend for the moment it is wrapped.
+struct NoCapture;
+
+impl freefall_client_core::backend::Capture for NoCapture {
+    fn displays(&self) -> Vec<DisplayInfo> {
+        Vec::new()
+    }
+
+    fn display_bounds(&self, _: u32) -> Option<[f64; 4]> {
+        None
+    }
+
+    fn windows(&self) -> Vec<WindowInfo> {
+        Vec::new()
+    }
+
+    fn grab(
+        &mut self,
+        _: u32,
+        _: &freefall_client_core::privacy::CapturePlan,
+    ) -> Result<freefall_client_core::backend::Frame, String> {
+        Err("no capture".into())
+    }
+}
+
+/// Stands in for the accessibility backend for the moment it is wrapped.
+struct NoAx;
+
+impl freefall_client_core::backend::Accessibility for NoAx {
+    fn tree(
+        &mut self,
+        _: TargetBinding,
+        _: [f64; 4],
+        _: [u32; 2],
+    ) -> Result<Vec<freefall_client_core::privacy::AxNode>, String> {
+        Ok(Vec::new())
+    }
+
+    fn act(
+        &mut self,
+        _: TargetBinding,
+        _: &freefall_client_core::protocol::AxElement,
+        _: &freefall_client_core::backend::AxAction,
+    ) -> Result<&'static str, String> {
+        Err("no accessibility".into())
+    }
 }
 
 /// Stands in for the input backend for the moment it is wrapped.
