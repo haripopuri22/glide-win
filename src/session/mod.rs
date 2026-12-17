@@ -2,6 +2,8 @@
 //! backends, run by glide so it can send speech, and later draw where it
 //! acts and ask consent for Drive.
 
+#[cfg(windows)]
+pub mod background_typing;
 pub mod confirm;
 #[cfg(windows)]
 pub mod desktop;

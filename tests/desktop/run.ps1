@@ -19,7 +19,9 @@ param(
     [ValidateSet("safe", "apps")][string]$Stage = "safe",
     [string]$Only = "",
     [int]$Seconds = 150,
-    [string]$Report = ""
+    [string]$Report = "",
+    # glide's throwaway window, where the multitask case types as the user.
+    [string]$TestWindow = "$PSScriptRoot\..\..\target\release\examples\glide_test_window.exe"
 )
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Speech
@@ -176,6 +178,7 @@ function Stop-Answering($Watcher) {
 Add-Type -Namespace Suite -Name Keys -MemberDefinition @'
 [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vk);
 [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, System.UIntPtr extra);
+[DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
 '@
 # Keys and buttons still down: Shift, Ctrl, Alt, Win, left and right button.
 function Get-Held {
@@ -199,6 +202,8 @@ function Case([string]$Name, [scriptblock]$Body) {
 Case "open an app that isn't running (Drive, by voice)" {
     if (Test-UserHas CalculatorApp) { return Write-Result "open an app that isn't running" "SKIP" "Calculator is open; close it to run this case" }
     $out = Invoke-Glide "Open the Calculator app." "drive"
+    # Calculator starts through a launcher: its window comes a moment later.
+    for ($i = 0; $i -lt 20 -and (Get-Pids CalculatorApp).Count -eq 0; $i++) { Start-Sleep -Milliseconds 500 }
     $open = (Get-Pids CalculatorApp).Count -gt 0
     Write-Result "open an app that isn't running" $(if ($open) { "PASS" } else { "FAIL" }) (Get-Summary $out)
 }
@@ -268,6 +273,32 @@ Case "write Hello World in my notepad (Background)" {
     $refused = Get-Refused $out
     $ok = ($text -match '(?i)hello,? world') -and $refused.Count -eq 0
     Write-Result "Background in Notepad" $(if ($ok) { "PASS" } else { "FAIL" }) "text '$text'; refused: $($refused -join ' | '); $(Get-Summary $out)"
+    Stop-Ours Notepad
+}
+
+Case "multitask: glide types in Notepad while the user types elsewhere (Background)" {
+    if (Test-UserHas Notepad) { return Write-Result "multitask" "SKIP" "Notepad is open" }
+    if (-not (Test-Path $TestWindow)) { return Write-Result "multitask" "SKIP" "no test window at $TestWindow (cargo build --release --examples)" }
+    $pad = Open-ScratchNotepad
+    # The user's own app in front, with the user typing in it the whole time.
+    $mine = Start-Process $TestWindow -PassThru; Start-Sleep 2
+    $typing = Start-Job -ArgumentList 40 -ScriptBlock {
+        param($Times)
+        Add-Type -Namespace User -Name Keys -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, System.UIntPtr extra);'
+        foreach ($i in 1..$Times) {
+            foreach ($vk in 0x55, 0x53, 0x45, 0x52) { [User.Keys]::keybd_event($vk, 0, 0, [UIntPtr]::Zero); [User.Keys]::keybd_event($vk, 0, 2, [UIntPtr]::Zero); Start-Sleep -Milliseconds 60 }
+            Start-Sleep -Milliseconds 300
+        }
+    }
+    $out = Invoke-Glide "Click in the Notepad text area and type hello world." "background" "notepad"
+    Wait-Job $typing -Timeout 60 | Out-Null; Remove-Job $typing -Force
+    $text = Get-NotepadText $pad.Id
+    $front = [Suite.Keys]::GetForegroundWindow()
+    $mineText = (Find-Window $mine.Id).FindFirst($TreeScope::Descendants, (New-Object System.Windows.Automation.PropertyCondition($UIA::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)))
+    $userText = if ($mineText) { $mineText.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value } else { "" }
+    $ok = ($text -match '(?i)hello,? world') -and ($text -notmatch '(?i)user') -and ($userText -match '(?i)user') -and ($userText -notmatch '(?i)hello') -and ((Get-Refused $out).Count -eq 0)
+    Write-Result "multitask (Background while the user types)" $(if ($ok) { "PASS" } else { "FAIL" }) "notepad '$text'; user's window '$($userText.Substring(0, [Math]::Min(24, $userText.Length)))...'; $(Get-Summary $out)"
+    Stop-Process -Id $mine.Id -Force -ErrorAction SilentlyContinue
     Stop-Ours Notepad
 }
 
