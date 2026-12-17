@@ -207,7 +207,9 @@ pub fn start_menu_shortcut(name: &str, folders: &[PathBuf]) -> Option<PathBuf> {
 
 /// Which window title is the app `name`'s: the title equal to it, else
 /// one that ends in " - name" (a document in the app, as Windows titles
-/// them), else the shortest that contains it, ignoring case.
+/// them), ignoring case. A title that only contains the name is not the
+/// app's: "notepad tips - Microsoft Edge" is Edge, and taking it for
+/// Notepad would skip opening Notepad.
 pub fn title_match(name: &str, titles: &[String]) -> Option<usize> {
     let want = name.trim().to_lowercase();
     if want.is_empty() {
@@ -219,7 +221,12 @@ pub fn title_match(name: &str, titles: &[String]) -> Option<usize> {
         .iter()
         .position(|t| *t == want)
         .or_else(|| lower.iter().position(|t| t.ends_with(&suffix)))
-        .or_else(|| best_match(name, titles))
+}
+
+/// Which of `names` equals `name`, ignoring case.
+pub fn exact_match(name: &str, names: &[String]) -> Option<usize> {
+    let want = name.trim().to_lowercase();
+    names.iter().position(|n| n.trim().to_lowercase() == want)
 }
 
 /// Which of `names` is `name`: the one equal to it, else the shortest one
@@ -504,22 +511,33 @@ mod windows_impl {
             return open(&path, in_front);
         }
         // The Start menu's app list holds every app Start shows, Store apps
-        // (Clock, Weather, Settings) included; a name it holds exactly wins
-        // over one that only contains it ("Settings", not "WSL Settings").
-        // The shortcut files are the fallback if the list cannot be read.
-        let found = match on_shell_thread(start_menu_apps) {
-            Ok(apps) => {
-                let names: Vec<String> = apps.iter().map(|(name, _)| name.clone()).collect();
-                super::best_match(name, &names)
-                    .map(|i| format!(r"shell:AppsFolder\{}", apps[i].1).into())
+        // (Clock, Weather, Settings) included. Its exact name wins
+        // ("Settings", not "WSL Settings"), then a Settings page by name
+        // ("Sound" is the Sound page, not Sound Recorder), then the shortest
+        // name that contains it. The shortcut files are the fallback if the
+        // list cannot be read.
+        let Ok(apps) = on_shell_thread(start_menu_apps) else {
+            if let Some(shortcut) = super::start_menu_shortcut(name, &start_menu_folders()) {
+                return shell_open(shortcut.into_os_string());
             }
-            Err(_) => {
-                super::start_menu_shortcut(name, &start_menu_folders()).map(PathBuf::into_os_string)
-            }
+            return open_settings_page(name);
         };
-        if let Some(app) = found {
-            return shell_open(app);
+        let names: Vec<String> = apps.iter().map(|(name, _)| name.clone()).collect();
+        let app = |i: usize| format!(r"shell:AppsFolder\{}", apps[i].1).into();
+        if let Some(i) = super::exact_match(name, &names) {
+            return shell_open(app(i));
         }
+        if super::settings_page(name).is_some() {
+            return open_settings_page(name);
+        }
+        match super::best_match(name, &names) {
+            Some(i) => shell_open(app(i)),
+            None => open_settings_page(name),
+        }
+    }
+
+    /// The Settings page named `name`, or the error for an unknown app.
+    fn open_settings_page(name: &str) -> Result<(), String> {
         if let Some(page) = super::settings_page(name) {
             return shell_open(page.into());
         }
@@ -815,7 +833,7 @@ mod tests {
     }
 
     #[test]
-    fn a_window_is_the_apps_by_its_whole_title_a_document_suffix_or_the_shortest_containing_it() {
+    fn a_window_is_the_apps_by_its_whole_title_or_a_document_suffix() {
         let titles: Vec<String> = [
             "notepad tips - Microsoft Edge",
             "scratch.txt - Notepad",
@@ -828,6 +846,8 @@ mod tests {
         assert_eq!(title_match("character map", &titles), Some(2));
         assert_eq!(title_match("Settings", &titles), Some(3));
         assert_eq!(title_match("Weather", &titles), None);
+        let only_edge = vec!["notepad tips - Microsoft Edge".to_string()];
+        assert_eq!(title_match("notepad", &only_edge), None);
     }
 
     #[test]

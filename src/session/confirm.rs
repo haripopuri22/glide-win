@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use freefall_client_core::safety::{UserEvent, UserEventKind};
 use freefall_client_core::transport::{Incoming, Transport};
 use serde_json::{Value, json};
 
@@ -117,33 +118,47 @@ fn confirm_request(text: &str) -> Option<Request> {
     })
 }
 
-/// The user's input monitor, minus the clicks that answered a question:
-/// the first batch after each question is dropped.
-pub fn ignore_answer_clicks<E>(
-    mut drain: impl FnMut() -> Vec<E>,
+/// The user's input monitor, minus the mouse input that answered a
+/// question: in the first batch after each question the clicks and moves
+/// are dropped. Keys always count: Esc twice pressed while the box was up
+/// must still stop everything.
+pub fn ignore_answer_clicks(
+    mut drain: impl FnMut() -> Vec<UserEvent>,
     asked: Arc<AtomicBool>,
-) -> impl FnMut() -> Vec<E> {
+) -> impl FnMut() -> Vec<UserEvent> {
     move || {
-        let events = drain();
+        let mut events = drain();
         if asked.swap(false, Ordering::SeqCst) {
-            Vec::new()
-        } else {
-            events
+            events.retain(|e| is_key(e.kind));
         }
+        events
     }
 }
+
+fn is_key(kind: UserEventKind) -> bool {
+    matches!(kind, UserEventKind::KeyDown { .. } | UserEventKind::KeyUp)
+}
+
+/// Tells each box apart, so a timed-out box is the one that gets closed.
+#[cfg(windows)]
+static BOXES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Ask in a topmost Yes/No box, No by default; no answer in time is no.
 #[cfg(windows)]
 pub fn ask_in_a_box(summary: &str, countdown: Duration) -> bool {
     use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GetForegroundWindow, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND,
-        MB_TOPMOST, MB_YESNO, MessageBoxW, PostMessageW, SetForegroundWindow, WM_CLOSE,
+        FindWindowW, GetForegroundWindow, IDNO, IDYES, MB_DEFBUTTON2, MB_ICONWARNING,
+        MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MessageBoxW, PostMessageW, SetForegroundWindow,
+        WM_COMMAND,
     };
     use windows::core::HSTRING;
 
-    let title = format!("glide: allow this step? ({} s)", countdown.as_secs());
+    let number = BOXES.fetch_add(1, Ordering::SeqCst) + 1;
+    let title = format!(
+        "glide: allow this step? ({} s) #{number}",
+        countdown.as_secs()
+    );
     let text = format!(
         "glide is about to: {summary}\n\nThis can lose unsaved work or reach other people. \
          Allow it?\n\nNo answer in {} seconds means no.",
@@ -179,10 +194,13 @@ pub fn ask_in_a_box(summary: &str, countdown: Duration) -> bool {
     match answer {
         Ok(answer) => answer,
         Err(_) => {
-            // SAFETY: closing our own box, found by its title.
+            // Answered No for the user: a Yes/No box ignores WM_CLOSE, and
+            // one left up would take a late Yes that counts for nothing.
+            // SAFETY: our own box, found by its own title.
             unsafe {
                 if let Ok(open) = FindWindowW(None, &HSTRING::from(title)) {
-                    let _ = PostMessageW(Some(open), WM_CLOSE, WPARAM(0), LPARAM(0));
+                    let _ =
+                        PostMessageW(Some(open), WM_COMMAND, WPARAM(IDNO.0 as usize), LPARAM(0));
                 }
             }
             false
@@ -250,11 +268,29 @@ mod tests {
         );
     }
 
+    fn event(kind: UserEventKind) -> UserEvent {
+        UserEvent {
+            kind,
+            tag: 0,
+            t: 0.0,
+        }
+    }
+
     #[test]
     fn the_click_that_answered_is_not_a_takeover() {
         let asked = Arc::new(AtomicBool::new(true));
-        let mut drain = ignore_answer_clicks(|| vec!["click"], asked.clone());
+        let click = event(UserEventKind::MouseDown);
+        let mut drain = ignore_answer_clicks(move || vec![click], asked.clone());
         assert!(drain().is_empty(), "the answer's click");
-        assert_eq!(drain(), vec!["click"], "later input is the user's");
+        assert_eq!(drain(), vec![click], "later input is the user's");
+    }
+
+    #[test]
+    fn esc_pressed_while_the_box_was_up_still_counts() {
+        let asked = Arc::new(AtomicBool::new(true));
+        let esc = event(UserEventKind::KeyDown { escape: true });
+        let click = event(UserEventKind::MouseDown);
+        let mut drain = ignore_answer_clicks(move || vec![click, esc, esc], asked);
+        assert_eq!(drain(), vec![esc, esc]);
     }
 }

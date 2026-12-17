@@ -168,10 +168,19 @@ fn port_of(url: &str) -> Option<u16> {
     authority.rsplit_once(':')?.1.parse().ok()
 }
 
+/// File Explorer's program is also the taskbar, the desktop and the tray:
+/// sharing "only its windows" would share those too.
+const SHELL_PROGRAM: &str = "explorer";
+const SHELL_REFUSED: &str = "File Explorer cannot be the one app glide shares: its program also \
+     draws the taskbar and the desktop. Leave the app empty to share the screen instead";
+
 /// The `--private` app's window. Background and Drive open the app if it
 /// isn't running (Background without taking the user's focus); Guide and a
 /// dry run never act, so they only look.
 fn find_target(name: &str, mode: Mode) -> Result<TargetBinding, String> {
+    if open_app::program_name(name).eq_ignore_ascii_case(SHELL_PROGRAM) {
+        return Err(SHELL_REFUSED.into());
+    }
     let window = open_app::window_name(name);
     if !matches!(mode, Mode::Background | Mode::Drive) {
         return win::find_target(window).map_err(|e| format!("{e} (this mode opens nothing)"));

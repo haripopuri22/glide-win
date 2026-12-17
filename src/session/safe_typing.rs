@@ -3,6 +3,9 @@
 //! - glide's own windows (the popover a task was typed in);
 //! - a terminal or shell, where typed text runs as commands, or an editor
 //!   with one built in;
+//! - a launcher that runs what is typed: Explorer (the Run dialog, its
+//!   address bar, the desktop), Start search and Task Manager's "Run new
+//!   task". File Explorer's own search box goes with them;
 //! - a window whose program it cannot tell (it fails closed).
 //!
 //! Clicks still go through, so the model can move to the app it means. In a
@@ -16,8 +19,9 @@ use freefall_client_core::plan::PlannedEvent;
 use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::Mode;
 
-pub const REFUSED: &str = "bad_command: glide does not type into a terminal, an unknown window or \
-     glide itself; click or open the app to type in first";
+pub const REFUSED: &str = "bad_command: glide does not type into a terminal, a launcher (Run, \
+     Start search, File Explorer), an unknown window or glide itself; click or open the app to \
+     type in first";
 
 /// How long a click gets to bring its window forward before typing.
 const SETTLE: Duration = Duration::from_millis(150);
@@ -74,6 +78,12 @@ const TERMINALS: &[&str] = &[
     "phpstorm64",
     "fleet",
     "zed",
+    // Launchers: what is typed into them runs.
+    "explorer",
+    "searchhost",
+    "searchapp",
+    "startmenuexperiencehost",
+    "taskmgr",
 ];
 
 pub fn is_terminal(image_path: &str) -> bool {
@@ -284,5 +294,14 @@ mod tests {
             r"C:\Users\me\AppData\Local\Programs\Microsoft VS Code\Code.exe"
         ));
         assert!(!is_terminal(r"C:\Windows\System32\notepad.exe"));
+    }
+
+    #[test]
+    fn launchers_that_run_what_is_typed_are_refused_too() {
+        assert!(is_terminal(r"C:\Windows\explorer.exe"));
+        assert!(is_terminal(
+            r"C:\Windows\SystemApps\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\SearchHost.exe"
+        ));
+        assert!(is_terminal(r"C:\Windows\System32\Taskmgr.exe"));
     }
 }
