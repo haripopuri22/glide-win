@@ -121,6 +121,11 @@ pub fn show_listening(brain: &BrainStatus, keys: &str) -> bool {
     true
 }
 
+/// Whether a typed or spoken task is running now.
+pub fn task_running() -> bool {
+    with_popover(|p| p.task.is_some()).unwrap_or(false)
+}
+
 /// A push to talk ended in nothing to send (a tap, a failed microphone).
 pub fn show_talk_ended(line: &str) {
     if with_popover(|p| p.task.is_none()).unwrap_or(false) {
@@ -435,6 +440,11 @@ fn start_request(
         other => Err(other.menu_line()),
     };
     with_popover(|p| p.output.clear());
+    // The brain serves other agents only while one session is connected:
+    // theirs waits until this task ends.
+    if request.is_ok() {
+        super::shell::pause_agents();
+    }
     let started = request.and_then(|request| {
         let task = start_task(window, &request, sender)?;
         Ok((task, request.echo()))
@@ -448,6 +458,7 @@ fn start_request(
         }
         Err(message) => {
             show_output(&message);
+            super::shell::resume_agents();
             false
         }
     }
@@ -478,7 +489,7 @@ fn start_task(
 ) -> Result<TaskProcess, String> {
     let sender = Mutex::new(sender);
     let window_id = window.0 as isize;
-    TaskProcess::start(&glide_exe(), &request.arguments(), move |event| {
+    TaskProcess::start(&super::glide_exe(), &request.arguments(), move |event| {
         if let Ok(sender) = sender.lock() {
             let _ = sender.send(event);
         }
@@ -493,14 +504,6 @@ fn start_task(
         };
     })
     .map_err(|e| format!("cannot start glide.exe: {e}"))
-}
-
-/// `glide.exe`, next to this program.
-fn glide_exe() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("glide.exe")))
-        .unwrap_or_else(|| PathBuf::from("glide.exe"))
 }
 
 fn stop_task() {
@@ -522,6 +525,7 @@ fn take_task_events() {
                 }
                 show_output(&finished_line(code));
                 set_running(false);
+                super::shell::resume_agents();
             }
         }
     }

@@ -2,6 +2,8 @@
 //! starts, says how the brain is doing, and stops it on Quit.
 
 #[cfg(windows)]
+mod agents;
+#[cfg(windows)]
 mod popover;
 #[cfg(windows)]
 mod shell;
@@ -14,3 +16,12 @@ pub mod task_process;
 #[cfg(windows)]
 pub use shell::run;
 pub use status::{BrainStatus, failure_message};
+
+/// `glide.exe`, next to this program (the tray is `glide-tray.exe`).
+#[cfg(windows)]
+fn glide_exe() -> std::path::PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("glide.exe")))
+        .unwrap_or_else(|| std::path::PathBuf::from("glide.exe"))
+}

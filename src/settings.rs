@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 pub struct Settings {
     /// The planner's Freefall spec, e.g. `openai:gpt-6-luna`.
     pub model: Option<String>,
+    /// Whether other agents (Claude Code through `glide mcp`) may work
+    /// through glide: the tray then keeps an app session connected.
+    pub agents: bool,
 }
 
 impl Settings {
@@ -17,19 +20,28 @@ impl Settings {
     pub fn parse(text: &str) -> Self {
         let mut settings = Self::default();
         for line in text.lines() {
-            if let Some(("model", value)) = line.split_once('=') {
-                let value = value.trim();
-                settings.model = (!value.is_empty()).then(|| value.to_string());
+            match line.split_once('=') {
+                Some(("model", value)) => {
+                    let value = value.trim();
+                    settings.model = (!value.is_empty()).then(|| value.to_string());
+                }
+                Some(("agents", value)) => settings.agents = value.trim() == "on",
+                _ => {}
             }
         }
         settings
     }
 
     pub fn to_text(&self) -> String {
-        self.model
+        let mut text = self
+            .model
             .as_ref()
             .map(|model| format!("model={model}\n"))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if self.agents {
+            text.push_str("agents=on\n");
+        }
+        text
     }
 
     /// A missing or unreadable file means nothing was chosen yet.
@@ -60,8 +72,21 @@ mod tests {
     fn the_model_survives_a_round_trip() {
         let settings = Settings {
             model: Some("openai:gpt-6-luna".into()),
+            ..Settings::default()
         };
         assert_eq!(Settings::parse(&settings.to_text()), settings);
+    }
+
+    #[test]
+    fn agents_are_off_unless_turned_on() {
+        assert!(!Settings::parse("model=fake:demo").agents);
+        assert!(Settings::parse("agents=on").agents);
+        assert!(!Settings::parse("agents=yes").agents);
+        let on = Settings {
+            agents: true,
+            ..Settings::default()
+        };
+        assert_eq!(Settings::parse(&on.to_text()), on);
     }
 
     #[test]
@@ -77,6 +102,7 @@ mod tests {
         assert_eq!(Settings::load(&path), Settings::default());
         let settings = Settings {
             model: Some("fake:demo".into()),
+            agents: true,
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);
