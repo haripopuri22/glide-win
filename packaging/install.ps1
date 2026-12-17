@@ -9,10 +9,15 @@
 # administrator rights), adds glide to the Start menu and starts it.
 #
 # A checksum that is missing or does not match stops the script before
-# anything is unpacked or installed. glide is not affiliated with Freefall.
+# anything is unpacked or installed. It catches a broken or incomplete
+# download; it cannot catch a release replaced on GitHub, since SHA256SUMS
+# comes from the same release. An existing install is moved aside, and is
+# deleted only once the new one is in place (or put back if that fails).
+# glide is not affiliated with Freefall.
 #
 # Optional settings (environment):
-#   GLIDE_INSTALL_DIR     where glide goes (default %LOCALAPPDATA%\Programs\glide)
+#   GLIDE_INSTALL_DIR     where glide goes (default %LOCALAPPDATA%\Programs\glide);
+#                         an empty or new folder, or an earlier glide install
 #   GLIDE_NO_OPEN=1       do not start glide when done
 #   GLIDE_NO_SHORTCUT=1   do not add glide to the Start menu
 #   GLIDE_RELEASE_URL     fetch release files from here instead (mirrors, tests)
@@ -76,13 +81,51 @@
         $link.Save()
     }
 
+    # Only an earlier glide is ever replaced: never a folder of other files.
+    function Assert-ReplaceableDir([string]$Dir) {
+        if (-not (Test-Path -LiteralPath $Dir)) { return }
+        $isGlide = Test-Path -LiteralPath (Join-Path $Dir "glide-tray.exe")
+        $isEmpty = -not (Get-ChildItem -LiteralPath $Dir -Force | Select-Object -First 1)
+        if (-not ($isGlide -or $isEmpty)) {
+            Fail "$Dir has other files and no glide in it; pick an empty or new folder (GLIDE_INSTALL_DIR). Nothing was installed"
+        }
+    }
+
+    # Put $Stage at $Dir. The old install is renamed aside first (which fails
+    # cleanly while something uses it), deleted only once the new one is in
+    # place, and put back if that fails.
+    function Install-Folder([string]$Stage, [string]$Dir) {
+        $old = $null
+        if (Test-Path -LiteralPath $Dir) {
+            $old = "$Dir.old-" + [Guid]::NewGuid().ToString("N")
+            try {
+                Rename-Item -LiteralPath $Dir -NewName (Split-Path $old -Leaf)
+            } catch {
+                Fail "$Dir is in use (a terminal or program open in it?); close it and run this again. Nothing was changed"
+            }
+        }
+        try {
+            Rename-Item -LiteralPath $Stage -NewName (Split-Path $Dir -Leaf)
+        } catch {
+            if ($old) { Rename-Item -LiteralPath $old -NewName (Split-Path $Dir -Leaf) }
+            Fail "could not put glide in $Dir ($($_.Exception.Message)); the earlier install is unchanged"
+        }
+        if ($old) { Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
     if (-not [Environment]::Is64BitOperatingSystem) { Fail "glide needs 64-bit Windows 10 or 11" }
     # Windows PowerShell 5.1 may not offer TLS 1.2 by default.
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
     $Dir = if ($env:GLIDE_INSTALL_DIR) { $env:GLIDE_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "Programs\glide" }
+    $Dir = [IO.Path]::GetFullPath($Dir).TrimEnd("\")
+    Assert-ReplaceableDir $Dir
+    $Parent = Split-Path $Dir
+    New-Item -ItemType Directory -Path $Parent -Force | Out-Null
     $Base = Get-ReleaseBase
     $Temp = Join-Path ([IO.Path]::GetTempPath()) ("glide-install-" + [Guid]::NewGuid().ToString("N"))
+    # Unpacked next to $Dir, so putting it in place is a rename on one drive.
+    $Stage = Join-Path $Parent (".glide-new-" + [Guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Path $Temp | Out-Null
     try {
         Say "Downloading glide from $Base ..."
@@ -96,17 +139,14 @@
         if ($actual -ne $expected) { Fail "$ZipName does not match $SumsName (got $actual); nothing was installed" }
         Say "Checksum OK ($actual)."
 
-        $Stage = Join-Path $Temp "stage"
         Expand-Archive -LiteralPath $Zip -DestinationPath $Stage
         if (-not (Test-Path (Join-Path $Stage "glide-tray.exe"))) { Fail "the download has no glide-tray.exe; nothing was installed" }
-        Get-ChildItem -LiteralPath $Stage -Recurse -File | Unblock-File
 
         Stop-InstalledGlide $Dir
-        if (Test-Path -LiteralPath $Dir) { Remove-Item -LiteralPath $Dir -Recurse -Force }
-        New-Item -ItemType Directory -Path (Split-Path $Dir) -Force | Out-Null
-        Move-Item -LiteralPath $Stage -Destination $Dir
+        Install-Folder $Stage $Dir
     } finally {
         Remove-Item -LiteralPath $Temp -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $Stage -Recurse -Force -ErrorAction SilentlyContinue
     }
 
     $Tray = Join-Path $Dir "glide-tray.exe"

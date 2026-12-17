@@ -12,7 +12,9 @@ it brings its own Python (the brain), so you install nothing else.
 ## Install
 
 **One line in PowerShell.** It checks the download's SHA-256 against the
-release's `SHA256SUMS` before it installs anything:
+release's `SHA256SUMS` before it installs anything. That catches a broken or
+incomplete download; it cannot catch a release replaced on GitHub, because
+both files come from the same release. Code signing will cover that later.
 
 ```powershell
 irm https://raw.githubusercontent.com/haripopuri22/glide-win/main/packaging/install.ps1 | iex
@@ -20,14 +22,16 @@ irm https://raw.githubusercontent.com/haripopuri22/glide-win/main/packaging/inst
 
 It puts glide in `%LOCALAPPDATA%\Programs\glide`, adds **glide** to the Start
 menu, and starts it. Running it again installs the latest release over the old
-one; it closes a running glide first. To read the script before running it,
+one: it closes a running glide, moves the old install aside, and deletes it
+only once the new one is in place. If something holds the folder open (a
+terminal `cd`'d into it, say), it changes nothing and says so. To read the script before running it,
 open [packaging/install.ps1](../packaging/install.ps1).
 
 Optional settings for the script, as environment variables:
 
 | Variable | Effect |
 |---|---|
-| `GLIDE_INSTALL_DIR` | install somewhere else |
+| `GLIDE_INSTALL_DIR` | install somewhere else: a new or empty folder, or an earlier glide install (it refuses a folder with other files) |
 | `GLIDE_NO_OPEN=1` | do not start glide when done |
 | `GLIDE_NO_SHORTCUT=1` | do not add glide to the Start menu |
 
@@ -60,8 +64,10 @@ by hash, and ends with a smoke test. Unpack the zip it makes, as above.
    glide; there is no per-app exception. Build glide yourself, or wait for a
    signed release.
 
-The one-line installer avoids the SmartScreen prompt: it checks the download
-against `SHA256SUMS` itself and unblocks only the files it installed.
+The one-line installer does not get the SmartScreen prompt: files it
+downloads itself carry no "downloaded from the internet" mark. It checks them
+against `SHA256SUMS` instead, which, as above, guards against a broken
+download, not a replaced release.
 
 ## First run
 
