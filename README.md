@@ -79,6 +79,7 @@ glide brain [--model openai:gpt-6-luna]        # prints the brain's URL; Ctrl+C 
 glide --brain ws://127.0.0.1:PORT/v1/session --text "Type Hello" --private notepad --mode background
 glide --brain ws://127.0.0.1:PORT/v1/session --text "Open Calculator" --mode drive --drive-consent
 glide talk --record 5 --brain ws://127.0.0.1:PORT/v1/session   # or --wav FILE.wav
+glide doctor                                   # what is missing, and how to fix it
 glide mic                                      # check the microphone
 glide app --brain ws://127.0.0.1:PORT/v1/session   # stay connected for other agents
 glide mcp                                      # Freefall's MCP server, for Claude Code

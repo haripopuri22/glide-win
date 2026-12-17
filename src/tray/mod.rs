@@ -7,6 +7,7 @@ mod agents;
 mod popover;
 #[cfg(windows)]
 mod shell;
+pub mod state;
 mod status;
 #[cfg(windows)]
 mod talk_key;
@@ -14,7 +15,7 @@ pub mod task;
 pub mod task_process;
 
 #[cfg(windows)]
-pub use shell::run;
+pub use shell::{TRAY_MUTEX, run};
 pub use status::{BrainStatus, failure_message};
 
 /// The token this tray's brain is started with, made once per tray run;

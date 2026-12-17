@@ -85,10 +85,15 @@ pub struct FreefallConfig {
 impl FreefallConfig {
     /// A config file may set either, so it counts for both.
     pub fn from_environment() -> Self {
+        Self::seen_by(&has_key_in_environment)
+    }
+
+    /// As a process sees it whose environment variables `is_set` tells.
+    pub fn seen_by(is_set: &impl Fn(&str) -> bool) -> Self {
         let file = freefall_config_file().is_some_and(|path| path.is_file());
         Self {
-            sets_planner: file || has_key_in_environment("FREEFALL_PROVIDER"),
-            sets_decider: file || has_key_in_environment("FREEFALL_DECIDER"),
+            sets_planner: file || is_set("FREEFALL_PROVIDER"),
+            sets_decider: file || is_set("FREEFALL_DECIDER"),
         }
     }
 }

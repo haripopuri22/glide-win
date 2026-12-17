@@ -8,6 +8,7 @@
 //! Windows call runs: a call to the shell can dispatch messages to this
 //! window, which read the state again.
 
+use super::state::TrayState;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
@@ -94,6 +95,9 @@ pub fn run() -> i32 {
         show_error("glide is already running: its icon is in the tray, by the clock.");
         return 0;
     };
+    // An earlier run's record is not this run's: doctor reads none until
+    // this run writes its own.
+    super::state::forget();
     match open() {
         Ok(()) => {
             pump_messages();
@@ -109,11 +113,14 @@ pub fn run() -> i32 {
     }
 }
 
+/// The tray's mutex in this sign-in session; `glide doctor` looks for it.
+pub const TRAY_MUTEX: &str = "Local\\glide.tray";
+
 /// A named mutex for this sign-in session: only one tray, so only one brain.
 /// Windows releases it when this process ends, however it ends.
 fn claim_single_instance() -> Option<HANDLE> {
     // SAFETY: a named mutex in this session's namespace, owned by this process.
-    let mutex = unsafe { CreateMutexW(None, true, w!("Local\\glide.tray")) }.ok()?;
+    let mutex = unsafe { CreateMutexW(None, true, &HSTRING::from(TRAY_MUTEX)) }.ok()?;
     // SAFETY: read right after the call that set it.
     let already_running = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
     (!already_running).then_some(mutex)
@@ -126,7 +133,17 @@ fn open() -> Result<(), String> {
     let models = run_brain::brain_models(None);
     let model = models.planner.as_deref().and_then(Model::find);
     let brain_result = start_brain_in_background(window, models);
-    let talk_line = match talk_key::register(window) {
+    let registered = talk_key::register(window);
+    TrayState {
+        talk_key_held: registered.is_ok(),
+        keys: crate::doctor::tracked_names()
+            .into_iter()
+            .filter(|name| crate::model::has_key_in_environment(name))
+            .map(str::to_string)
+            .collect(),
+    }
+    .write();
+    let talk_line = match registered {
         Ok(()) => format!("Hold {KEYS} to talk"),
         Err(why) => why,
     };
