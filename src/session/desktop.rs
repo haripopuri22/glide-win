@@ -11,14 +11,36 @@ use freefall_client_core::transport::WsTransport;
 use freefall_client_core::{Client, ClientConfig};
 use freefall_windows::{CLIENT_NAME, disclosure, win};
 
-use super::task::{Ask, Shared, run_task};
+use super::task::{Ask, Shared, run_task, stay_connected};
 use crate::overlay::{Overlay, ShowingInput};
 
 const CONNECT: Duration = Duration::from_secs(5);
+/// How often an app session sends a fresh frame, as a task does.
+const FRAME_EVERY: Duration = Duration::from_secs(1);
 
 /// Run `ask` as one task, with the client's own options (`--brain`,
 /// `--mode`, `--private`, `--seconds`).
-pub fn run(a: &Args, ask: Ask, output: impl FnMut(String)) -> Result<(), String> {
+pub fn run(a: &Args, ask: Ask, mut output: impl FnMut(String)) -> Result<(), String> {
+    let (mut client, mut connection, session) = start(a, &mut output)?;
+    let budget = Duration::from_secs(a.seconds);
+    run_task(&mut client, &mut connection, &session, ask, budget, output)
+}
+
+/// Stay the brain's app (`glide app`) until Esc twice or the brain closes,
+/// so other agents can work through it; `--seconds` does not apply.
+pub fn stay(a: &Args, mut output: impl FnMut(String)) -> Result<(), String> {
+    let (mut client, _connection, _session) = start(a, &mut output)?;
+    stay_connected(&mut client, FRAME_EVERY, || true, output)
+}
+
+type Connection = Shared<WsTransport>;
+
+/// A started session with a first frame sent: the client, its connection,
+/// and the session id.
+fn start(
+    a: &Args,
+    output: &mut impl FnMut(String),
+) -> Result<(Client<Connection>, Connection, String), String> {
     eprintln!("{}", disclosure(a));
     win::init()?;
     let target = a.private.as_deref().map(win::find_target).transpose()?;
@@ -47,26 +69,17 @@ pub fn run(a: &Args, ask: Ask, output: impl FnMut(String)) -> Result<(), String>
             name: name.clone(),
         };
     }
-    let mut connection = Shared::new(WsTransport::connect(&a.brain, CONNECT)?);
+    let connection = Shared::new(WsTransport::connect(&a.brain, CONNECT)?);
     let mut client = Client::new(config, connection.clone(), backends);
     // The session owns the monitor; its hooks come off when the session ends.
     client.set_user_monitor(Box::new(move || monitor.drain()));
     let created = client.start(CONNECT)?;
-    let mut output = output;
     output(format!(
         "session {} with {}",
         created.session, created.brain
     ));
     client.capture_once()?;
-    let budget = Duration::from_secs(a.seconds);
-    run_task(
-        &mut client,
-        &mut connection,
-        &created.session,
-        ask,
-        budget,
-        output,
-    )
+    Ok((client, connection, created.session))
 }
 
 /// Stands in for the input backend for the moment it is wrapped.

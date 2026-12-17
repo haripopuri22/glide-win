@@ -158,6 +158,45 @@ fn wait_for_task<T: Transport>(
     }
 }
 
+/// Stay the brain's app, as Freefall's Mac app does, until `keep_going`
+/// says stop, the user presses Esc twice or the brain closes the session:
+/// answer what the brain sends (tasks and commands other agents start
+/// through Freefall's MCP server) and send a fresh frame every
+/// `frame_every`, so what they observe is current.
+pub fn stay_connected<T: Transport>(
+    client: &mut Client<T>,
+    frame_every: Duration,
+    keep_going: impl FnMut() -> bool,
+    mut output: impl FnMut(String),
+) -> Result<(), String> {
+    let outcome = answer_while(client, frame_every, keep_going);
+    report(client, &mut output);
+    outcome
+}
+
+fn answer_while<T: Transport>(
+    client: &mut Client<T>,
+    frame_every: Duration,
+    mut keep_going: impl FnMut() -> bool,
+) -> Result<(), String> {
+    let mut last_frame = Instant::now();
+    while keep_going() {
+        client.poll_user()?;
+        if client.stopped() {
+            return Ok(());
+        }
+        client.pump(Duration::from_millis(100))?;
+        if client.stopped() {
+            return Ok(());
+        }
+        if last_frame.elapsed() >= frame_every {
+            client.capture_once()?;
+            last_frame = Instant::now();
+        }
+    }
+    Ok(())
+}
+
 /// The client's closing lines: command results, what was said, a stop.
 fn report<T: Transport>(client: &mut Client<T>, output: &mut impl FnMut(String)) {
     let released = client.release_input();
@@ -215,6 +254,31 @@ mod tests {
         brain
             .send_text(encode(kind, Some("s_1"), 0.0, 9, &data))
             .unwrap();
+    }
+
+    #[test]
+    fn staying_sends_fresh_frames_until_told_to_stop() {
+        let (mut client, _connection, mut brain) = session();
+        sent(&mut brain);
+        let mut turns = 0;
+        let keep_going = || {
+            turns += 1;
+            turns <= 3
+        };
+        stay_connected(&mut client, Duration::ZERO, keep_going, |_| {}).unwrap();
+        let frames = sent(&mut brain)
+            .iter()
+            .filter(|m| matches!(m, Incoming::Binary(_)))
+            .count();
+        assert_eq!(frames, 3);
+    }
+
+    #[test]
+    fn staying_ends_when_the_brain_closes() {
+        let (mut client, _connection, brain) = session();
+        drop(brain);
+        let outcome = stay_connected(&mut client, Duration::from_secs(60), || true, |_| {});
+        assert_eq!(outcome, Err("brain closed the session".into()));
     }
 
     #[test]
