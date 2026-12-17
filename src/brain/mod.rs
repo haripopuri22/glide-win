@@ -10,7 +10,7 @@ mod listeners;
 mod port;
 mod process;
 
-pub use announce::{Announcement, announced_port};
+pub use announce::{Announcement, announced_owner, announced_port};
 #[cfg(windows)]
 pub use group::ProcessGroup;
 pub use launch::{Endpoint, Launch, bundled_python};

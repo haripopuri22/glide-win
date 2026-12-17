@@ -25,11 +25,13 @@ impl TaskProcess {
     pub fn start(
         program: &Path,
         arguments: &[String],
+        environment: &[(&str, &str)],
         events: impl Fn(TaskEvent) + Send + Sync + 'static,
     ) -> io::Result<Self> {
         let mut command = Command::new(program);
         command
             .args(arguments)
+            .envs(environment.iter().copied())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -125,7 +127,7 @@ mod tests {
         let (sender, receiver) = channel();
         let sender = Mutex::new(sender);
         let arguments: Vec<String> = arguments.iter().map(|a| a.to_string()).collect();
-        let task = TaskProcess::start(Path::new(program), &arguments, move |event| {
+        let task = TaskProcess::start(Path::new(program), &arguments, &[], move |event| {
             let _ = sender.lock().unwrap().send(event);
         })
         .unwrap();

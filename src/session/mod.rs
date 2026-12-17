@@ -4,6 +4,7 @@
 
 #[cfg(windows)]
 pub mod desktop;
+pub mod owner;
 pub mod task;
 
 pub use task::Ask;

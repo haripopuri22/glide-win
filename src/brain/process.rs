@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use super::announce::Announcement;
 use super::launch::{Endpoint, Launch};
+use crate::session::owner::{BRAIN_TOKEN_ENV, OwnerToken, TOKEN_ENV};
 
 const POLL_EVERY: Duration = Duration::from_millis(50);
 const LOG_TAIL_LINES: usize = 20;
@@ -65,8 +66,14 @@ impl std::error::Error for StartError {}
 
 impl BrainProcess {
     /// Start the brain and wait until it serves its endpoint.
-    pub fn start(launch: &Launch, timeout: Duration) -> Result<Self, StartError> {
-        let mut child = spawn(launch)?;
+    /// With `owner`, the brain serves only sessions that prove it, and
+    /// grants them Drive (see `session::owner`).
+    pub fn start(
+        launch: &Launch,
+        timeout: Duration,
+        owner: Option<&OwnerToken>,
+    ) -> Result<Self, StartError> {
+        let mut child = spawn(launch, owner)?;
         let group = match contain(&child) {
             Ok(group) => group,
             Err(e) => {
@@ -87,8 +94,8 @@ impl BrainProcess {
 
     /// Tell other glide commands, through `file`, that this brain runs,
     /// until it ends.
-    pub fn announce(&mut self, file: &Path) -> io::Result<()> {
-        self.announcement = Some(Announcement::publish(file, self.endpoint.port)?);
+    pub fn announce(&mut self, file: &Path, owner: Option<&OwnerToken>) -> io::Result<()> {
+        self.announcement = Some(Announcement::publish(file, self.endpoint.port, owner)?);
         Ok(())
     }
 
@@ -137,7 +144,7 @@ impl Drop for BrainProcess {
     }
 }
 
-fn spawn(launch: &Launch) -> Result<Child, StartError> {
+fn spawn(launch: &Launch, owner: Option<&OwnerToken>) -> Result<Child, StartError> {
     if let Some(folder) = launch.log_file.parent() {
         std::fs::create_dir_all(folder).map_err(StartError::Log)?;
     }
@@ -149,6 +156,13 @@ fn spawn(launch: &Launch) -> Result<Child, StartError> {
         .stdin(Stdio::null())
         .stdout(log)
         .stderr(log_for_errors);
+    // Only the brain gets the token, as Freefall's own variable, which it
+    // takes out of its environment; glide's never reaches the brain's own
+    // child programs (a provider's CLI, say).
+    command.env_remove(TOKEN_ENV);
+    if let Some(owner) = owner {
+        command.env(BRAIN_TOKEN_ENV, owner.secret());
+    }
     without_console_window(&mut command);
     command.spawn().map_err(StartError::Spawn)
 }
@@ -251,7 +265,7 @@ mod tests {
     fn starts_once_the_brain_itself_listens() {
         let port = free_loopback_port().unwrap();
         let launch = listening_brain(port, "listens");
-        let brain = BrainProcess::start(&launch, STARTS_LISTENING).unwrap();
+        let brain = BrainProcess::start(&launch, STARTS_LISTENING, None).unwrap();
         assert_eq!(brain.endpoint().port, port);
     }
 
@@ -260,7 +274,7 @@ mod tests {
         let other = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = other.local_addr().unwrap().port();
         let launch = still_starting(port, "taken");
-        let error = BrainProcess::start(&launch, Duration::from_millis(500))
+        let error = BrainProcess::start(&launch, Duration::from_millis(500), None)
             .err()
             .unwrap();
         assert!(matches!(error, StartError::TimedOut(_)), "{error}");
@@ -271,7 +285,7 @@ mod tests {
         let port = free_loopback_port().unwrap();
         let script = "echo no module named freefall 1>&2 & exit /b 3";
         let launch = launch("cmd.exe", &["/D", "/C", script], port, "exits");
-        let error = BrainProcess::start(&launch, Duration::from_secs(5))
+        let error = BrainProcess::start(&launch, Duration::from_secs(5), None)
             .err()
             .unwrap();
         let StartError::Exited { status, log_tail } = error else {
@@ -285,7 +299,7 @@ mod tests {
     fn a_brain_that_never_listens_times_out() {
         let port = free_loopback_port().unwrap();
         let launch = still_starting(port, "silent");
-        let error = BrainProcess::start(&launch, Duration::from_millis(300))
+        let error = BrainProcess::start(&launch, Duration::from_millis(300), None)
             .err()
             .unwrap();
         assert!(matches!(error, StartError::TimedOut(_)), "{error}");
@@ -295,7 +309,7 @@ mod tests {
     fn a_running_brain_has_no_exit_status_until_it_ends() {
         let port = free_loopback_port().unwrap();
         let mut brain =
-            BrainProcess::start(&listening_brain(port, "ends"), STARTS_LISTENING).unwrap();
+            BrainProcess::start(&listening_brain(port, "ends"), STARTS_LISTENING, None).unwrap();
         assert_eq!(brain.exit_status(), None);
         brain.child.kill().unwrap();
         brain.child.wait().unwrap();
@@ -305,7 +319,7 @@ mod tests {
     #[test]
     fn a_missing_python_cannot_be_started() {
         let launch = launch(r"C:\no\such\python.exe", &[], 1, "missing");
-        let error = BrainProcess::start(&launch, Duration::from_secs(1))
+        let error = BrainProcess::start(&launch, Duration::from_secs(1), None)
             .err()
             .unwrap();
         assert!(matches!(error, StartError::Spawn(_)), "{error}");
