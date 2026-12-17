@@ -61,6 +61,8 @@ struct Popover {
     output: OutputLog,
     /// A push to talk being heard; deleted when its task ends.
     speech: Option<PathBuf>,
+    /// The Drive consent box is open: no other task may start meanwhile.
+    asking: bool,
 }
 
 thread_local! {
@@ -303,6 +305,7 @@ fn create(brain: BrainStatus) -> windows::core::Result<Popover> {
             events_sender,
             output: OutputLog::new(OUTPUT_LINES),
             speech: None,
+            asking: false,
         })
     }
 }
@@ -425,7 +428,7 @@ fn start_request(
             p.app_box,
             p.brain.clone(),
             p.events_sender.clone(),
-            p.task.is_some(),
+            p.task.is_some() || p.asking,
         )
     }) else {
         return false;
@@ -435,9 +438,16 @@ fn start_request(
         return false;
     }
     let (mode, app) = (selected_mode(mode_box), window_text(app_box));
-    if mode == TaskMode::Drive && !super::shell::drive_allowed(window) {
-        show_output(DRIVE_DECLINED);
-        return false;
+    if mode == TaskMode::Drive {
+        // The box runs its own message loop: the hotkey must not start a
+        // second task (or a second box) while it is open.
+        with_popover(|p| p.asking = true);
+        let allowed = super::shell::drive_allowed(window);
+        with_popover(|p| p.asking = false);
+        if !allowed {
+            show_output(DRIVE_DECLINED);
+            return false;
+        }
     }
     let request = match &brain {
         BrainStatus::Ready { url } => request(url, mode, &app).map_err(str::to_string),
@@ -458,6 +468,10 @@ fn start_request(
             with_popover(|p| p.task = Some(task));
             show_output(&echo);
             set_running(true);
+            // Full-screen Drive types into the window in front: never this one.
+            if mode == TaskMode::Drive && app.trim().is_empty() {
+                hide(window);
+            }
             true
         }
         Err(message) => {
