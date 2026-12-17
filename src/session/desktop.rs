@@ -105,18 +105,24 @@ fn port_of(url: &str) -> Option<u16> {
     authority.rsplit_once(':')?.1.parse().ok()
 }
 
-/// The `--private` app's window. Modes that act open the app if it isn't
-/// running; a dry run changes nothing on the desktop, so it only looks.
+/// The `--private` app's window. Background and Drive open the app if it
+/// isn't running (Background without taking the user's focus); Guide and a
+/// dry run never act, so they only look.
 fn find_target(name: &str, mode: Mode) -> Result<TargetBinding, String> {
-    if mode == Mode::DryRun {
-        return win::find_target(name).map_err(|e| format!("{e} (a dry run opens nothing)"));
+    let window = open_app::window_name(name);
+    if !matches!(mode, Mode::Background | Mode::Drive) {
+        return win::find_target(window).map_err(|e| format!("{e} (this mode opens nothing)"));
     }
     open_app::find_or_open(
         name,
-        win::find_target,
-        |name| {
-            eprintln!("{name} isn't running; glide is opening it");
-            open_app::open(name)
+        || open_app::look(window),
+        || {
+            let program = open_app::program_name(name);
+            let path = open_app::resolve(program, &open_app::places()).ok_or_else(|| {
+                format!("no app named {name:?} is installed where glide can find it")
+            })?;
+            eprintln!("{name} isn't running; glide is opening {}", path.display());
+            open_app::open(&path, mode == Mode::Drive)
         },
         open_app::WINDOW_WAIT,
     )
