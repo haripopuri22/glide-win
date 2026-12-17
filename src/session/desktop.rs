@@ -120,7 +120,9 @@ fn start(
     // The session owns the monitor; its hooks come off when the session ends.
     if matches!(a.mode, Mode::Background | Mode::Drive) {
         let in_front = a.mode == Mode::Drive;
-        client.set_opener(Box::new(move |name| open_app::open_named(name, in_front)));
+        client.set_opener(Box::new(move |name| {
+            open_app::switch_or_open(name, in_front)
+        }));
     }
     client.set_user_monitor(Box::new(ignore_answer_clicks(
         move || monitor.drain(),
