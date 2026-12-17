@@ -97,7 +97,8 @@ glide --version
          ([#16](https://github.com/haripopuri22/glide-win/pull/16))
 7. [x] Claude Code and other agents through MCP (`glide app`, `glide mcp`,
        the tray switch)
-8. [x] One-line installer and first release (0.1.0)
+8. [x] One-line installer and first release (0.1.0); 1.0.0 once the desktop
+       suite proved the version 1 bar (33 of 33 cases)
 9. [ ] Speed: patches to the bundled brain, measured against Freefall's
        own benchmarks
 
