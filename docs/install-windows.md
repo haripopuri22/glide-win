@@ -116,7 +116,7 @@ and type. If another app already uses Ctrl+Space, the tray menu says so.
 | Dry run | Plans every step on your real screen and posts nothing. | untouched | everything stops |
 | Guide | Answers how-to questions in words; never clicks or types. | untouched | everything stops |
 | Background | Clicks and types inside one app, named in the App box (for example `notepad`), by sending input to that app only. Another app can stay in front. | never moves | everything stops |
-| Drive | Uses the real mouse and keyboard. **Not available yet:** it is waiting for its safety checks on a real Windows desktop. | moves | everything stops |
+| Drive | Uses the real mouse and keyboard, across as many apps as the task needs. Asks once before it starts, and again before a step that closes, sends or deletes. Never types into a terminal or a launcher (Run, Start search, File Explorer). | moves | everything stops |
 
 Naming an app in the App box also limits what glide **shares** to that app's
 windows (Private mode). Without one, glide shares your whole main display.
