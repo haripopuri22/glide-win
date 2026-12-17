@@ -26,7 +26,13 @@ pub fn run(python: Option<PathBuf>, model: Option<String>) -> i32 {
         .unwrap_or("Freefall's configured model");
     // A token from the environment makes this brain serve only glide
     // sessions that carry it, as the tray's does (for tests and scripts).
-    let owner = OwnerToken::from_environment();
+    let owner = match OwnerToken::from_environment() {
+        Ok(owner) => owner,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
     match start(python, &models, free_loopback_port(), owner.as_ref()) {
         Ok(mut brain) => {
             let url = brain.endpoint().session_url();
@@ -78,7 +84,7 @@ pub fn start_for_tray(
 ) -> Result<BrainProcess, String> {
     let mut brain = start(None, models, loopback_port_preferring(GLIDE_PORT), owner)?;
     // Without it only `glide mcp` misses this brain; the brain still runs.
-    if let Err(e) = brain.announce(&announce_file()) {
+    if let Err(e) = brain.announce(&announce_file(), owner) {
         eprintln!("cannot announce the brain to glide mcp: {e}");
     }
     Ok(brain)

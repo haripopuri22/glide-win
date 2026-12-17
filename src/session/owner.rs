@@ -8,7 +8,9 @@
 //! so each side proves it holds the token (Freefall's `server/__init__.py`).
 //!
 //! The tray hands the token to the glide processes it starts through
-//! `GLIDE_OWNER_TOKEN`; it is never printed, logged or saved.
+//! `GLIDE_OWNER_TOKEN`, and leaves it for the user's other glide commands
+//! next to the brain's port in the user's own app-data folder (see
+//! `brain::announce`). It is never printed, logged or passed as an argument.
 
 use std::time::Duration;
 
@@ -22,6 +24,7 @@ pub const TOKEN_ENV: &str = "GLIDE_OWNER_TOKEN";
 /// How the brain receives it.
 pub const BRAIN_TOKEN_ENV: &str = "FREEFALL_OWNER_TOKEN";
 
+const NOT_OURS: &str = "the brain did not prove it is the one glide started";
 const APP_ROLE: &[u8] = b"freefall owner app\n";
 const BRAIN_ROLE: &[u8] = b"freefall owner brain\n";
 /// The brain takes tokens of at least 32 characters.
@@ -37,10 +40,22 @@ impl OwnerToken {
         Ok(Self(random_hex::<32>()?))
     }
 
-    /// The token the tray handed to this process, if any.
-    pub fn from_environment() -> Option<Self> {
-        let token = std::env::var(TOKEN_ENV).ok()?;
-        (token.len() >= SHORTEST_TOKEN).then_some(Self(token))
+    /// The token the tray handed to this process, if any. One that is set
+    /// but too short is an error, never quietly dropped.
+    pub fn from_environment() -> Result<Option<Self>, String> {
+        match std::env::var(TOKEN_ENV) {
+            Ok(token) => Self::parse(&token).map(Some),
+            Err(_) => Ok(None),
+        }
+    }
+
+    pub fn parse(token: &str) -> Result<Self, String> {
+        if token.len() < SHORTEST_TOKEN {
+            return Err(format!(
+                "{TOKEN_ENV} must be at least {SHORTEST_TOKEN} characters"
+            ));
+        }
+        Ok(Self(token.to_string()))
     }
 
     pub fn secret(&self) -> &str {
@@ -98,23 +113,30 @@ impl<T: Transport> Transport for OwnerProof<T> {
         self.inner.send_binary(bytes)
     }
 
+    /// Until the brain has proved itself, nothing else from it gets through:
+    /// a brain that cannot prove the token must not send a single command.
     fn recv(&mut self, timeout: Duration) -> Result<Option<Incoming>, String> {
         let incoming = self.inner.recv(timeout)?;
-        let Some(Incoming::Text(text)) = &incoming else {
-            return Ok(incoming);
-        };
-        let Some(mut message) = message_of_type(text, "session.created") else {
-            return Ok(incoming);
-        };
         let Some(expected) = self.expected.take() else {
             return Ok(incoming);
+        };
+        let message = match &incoming {
+            None => {
+                self.expected = Some(expected);
+                return Ok(None);
+            }
+            Some(Incoming::Text(text)) => message_of_type(text, "session.created"),
+            Some(_) => None,
+        };
+        let Some(mut message) = message else {
+            return Err(NOT_OURS.into());
         };
         let answered = message
             .get_mut("data")
             .and_then(Value::as_object_mut)
             .and_then(|data| data.remove("owner_proof"));
         if answered.as_ref().and_then(Value::as_str) != Some(expected.as_str()) {
-            return Err("the brain did not prove it is the one glide started".into());
+            return Err(NOT_OURS.into());
         }
         Ok(Some(Incoming::Text(message.to_string())))
     }
@@ -217,6 +239,22 @@ mod tests {
             .send_text(created(json!({"session": "s", "brain": "b"})))
             .unwrap();
         assert!(app.recv(Duration::from_millis(50)).is_err());
+    }
+
+    #[test]
+    fn nothing_from_the_brain_gets_through_before_its_proof() {
+        let (app, mut brain) = mem_pair();
+        let mut app = OwnerProof::new(app, Some(token()));
+        app.send_text(create()).unwrap();
+        received(&mut brain);
+        let command = json!({"type": "commands", "ts": 0, "data": {"lines": ["click 1 1"]}});
+        brain.send_text(command.to_string()).unwrap();
+        assert!(app.recv(Duration::from_millis(50)).is_err());
+    }
+
+    #[test]
+    fn a_short_token_is_refused() {
+        assert!(OwnerToken::parse("short").is_err());
     }
 
     #[test]

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use super::announce::Announcement;
 use super::launch::{Endpoint, Launch};
-use crate::session::owner::{BRAIN_TOKEN_ENV, OwnerToken};
+use crate::session::owner::{BRAIN_TOKEN_ENV, OwnerToken, TOKEN_ENV};
 
 const POLL_EVERY: Duration = Duration::from_millis(50);
 const LOG_TAIL_LINES: usize = 20;
@@ -94,8 +94,8 @@ impl BrainProcess {
 
     /// Tell other glide commands, through `file`, that this brain runs,
     /// until it ends.
-    pub fn announce(&mut self, file: &Path) -> io::Result<()> {
-        self.announcement = Some(Announcement::publish(file, self.endpoint.port)?);
+    pub fn announce(&mut self, file: &Path, owner: Option<&OwnerToken>) -> io::Result<()> {
+        self.announcement = Some(Announcement::publish(file, self.endpoint.port, owner)?);
         Ok(())
     }
 
@@ -156,6 +156,10 @@ fn spawn(launch: &Launch, owner: Option<&OwnerToken>) -> Result<Child, StartErro
         .stdin(Stdio::null())
         .stdout(log)
         .stderr(log_for_errors);
+    // Only the brain gets the token, as Freefall's own variable, which it
+    // takes out of its environment; glide's never reaches the brain's own
+    // child programs (a provider's CLI, say).
+    command.env_remove(TOKEN_ENV);
     if let Some(owner) = owner {
         command.env(BRAIN_TOKEN_ENV, owner.secret());
     }

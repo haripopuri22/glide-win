@@ -25,7 +25,11 @@ fn owner_token() -> Option<&'static crate::session::owner::OwnerToken> {
     static TOKEN: std::sync::OnceLock<Option<crate::session::owner::OwnerToken>> =
         std::sync::OnceLock::new();
     TOKEN
-        .get_or_init(|| crate::session::owner::OwnerToken::generate().ok())
+        .get_or_init(|| {
+            crate::session::owner::OwnerToken::generate()
+                .inspect_err(|e| eprintln!("the brain runs unowned (no Drive): {e}"))
+                .ok()
+        })
         .as_ref()
 }
 
