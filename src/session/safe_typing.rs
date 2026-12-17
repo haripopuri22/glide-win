@@ -1,8 +1,8 @@
 //! Full-screen Drive types into whatever window is in front, so glide
 //! checks that window just before any keys go out. It never types into:
-//! - the window that was in front when the task started: the terminal,
-//!   editor or glide popover the task came from;
-//! - a terminal or shell, where typed text runs as commands;
+//! - glide's own windows (the popover a task was typed in);
+//! - a terminal or shell, where typed text runs as commands, or an editor
+//!   with one built in;
 //! - a window whose program it cannot tell (it fails closed).
 //!
 //! Clicks still go through, so the model can move to the app it means. In a
@@ -17,14 +17,16 @@ use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::Mode;
 
 pub const REFUSED: &str = "bad_command: glide does not type into a terminal, an unknown window or \
-     the window the task started from; click or open the app to type in first";
+     glide itself; click or open the app to type in first";
 
 /// How long a click gets to bring its window forward before typing.
 const SETTLE: Duration = Duration::from_millis(150);
 
-/// Programs whose windows run what is typed into them, editors with a
-/// built-in terminal, and remote shells.
+/// glide itself, programs whose windows run what is typed into them,
+/// editors with a built-in terminal, and remote shells.
 const TERMINALS: &[&str] = &[
+    "glide",
+    "glide-tray",
     "cmd",
     "powershell",
     "powershell_ise",
@@ -142,21 +144,22 @@ impl<F: Fn() -> bool> Input for SafeTyping<F> {
     }
 }
 
-/// The window in front now (0 when none), for `typing_refused`.
+/// The window in front now (0 when none).
 #[cfg(windows)]
-pub fn window_in_front() -> isize {
+fn window_in_front() -> isize {
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
     // SAFETY: no arguments; a null window means none is in front.
     unsafe { GetForegroundWindow() }.0 as isize
 }
 
-/// Whether the window in front must not get keys: none, the window the
-/// task started from (`start`), a terminal, or one of an unknown program.
+/// Whether the window in front must not get keys: none, glide's own, a
+/// terminal, or one of an unknown program. The window the task started
+/// from is fine: "type this here" by voice means the app in front.
 #[cfg(windows)]
-pub fn typing_refused(start: isize) -> bool {
+pub fn typing_refused() -> bool {
     use freefall_windows::win::probe;
     let front = window_in_front();
-    if front == 0 || front == start {
+    if front == 0 {
         return true;
     }
     match probe::image_path(probe::pid_of(probe::hwnd(front))) {

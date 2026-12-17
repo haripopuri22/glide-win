@@ -14,6 +14,21 @@ use std::time::{Duration, Instant};
 /// How long a starting app gets to show its window.
 pub const WINDOW_WAIT: Duration = Duration::from_secs(15);
 const LOOK_EVERY: Duration = Duration::from_millis(250);
+/// How long an app that runs without a window on screen gets to show one.
+const STARTING_WAIT: Duration = Duration::from_secs(5);
+
+fn wait_on_screen<T>(look: &impl Fn() -> Presence<T>, wait: Duration) -> Option<T> {
+    let deadline = Instant::now() + wait;
+    loop {
+        std::thread::sleep(LOOK_EVERY.min(wait));
+        if let Presence::OnScreen(found) = look() {
+            return Some(found);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+    }
+}
 
 /// Built-in apps whose window runs under another program than the one that
 /// starts them: (the names people use, the window's program, the starter).
@@ -80,7 +95,10 @@ pub fn find_or_open<T>(
 ) -> Result<T, String> {
     match look() {
         Presence::OnScreen(found) => return Ok(found),
-        Presence::Hidden => return Err(hidden(name)),
+        // Maybe still starting: its window may not be drawn yet.
+        Presence::Hidden => {
+            return wait_on_screen(&look, STARTING_WAIT.min(wait)).ok_or_else(|| hidden(name));
+        }
         Presence::NotRunning => open()?,
     }
     let deadline = Instant::now() + wait;
@@ -420,12 +438,31 @@ mod tests {
     }
 
     #[test]
+    fn a_starting_app_gets_time_to_show_its_window() {
+        let looks = Cell::new(0);
+        let found = find_or_open(
+            "notes",
+            || {
+                looks.set(looks.get() + 1);
+                if looks.get() < 3 {
+                    Presence::Hidden
+                } else {
+                    Presence::OnScreen(7)
+                }
+            },
+            || panic!("opened a second copy"),
+            WINDOW_WAIT,
+        );
+        assert_eq!(found, Ok(7));
+    }
+
+    #[test]
     fn a_minimized_app_is_not_opened_a_second_time() {
         let found: Result<i32, _> = find_or_open(
             "notes",
             || Presence::Hidden,
             || panic!("opened a second copy"),
-            WINDOW_WAIT,
+            Duration::from_millis(300),
         );
         assert!(found.unwrap_err().contains("minimized"));
     }

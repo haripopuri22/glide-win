@@ -14,11 +14,12 @@ use freefall_windows::{CLIENT_NAME, disclosure, win};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+use super::background_typing::{BackgroundTyping, WindowControl};
 use super::confirm::{Confirming, ask_in_a_box, ignore_answer_clicks};
 use super::open_app;
 use super::options::TaskOptions;
 use super::owner::{OwnerProof, OwnerToken};
-use super::safe_typing::{SafeTyping, typing_refused, window_in_front};
+use super::safe_typing::{SafeTyping, typing_refused};
 use super::task::{Ask, Shared, run_task, stay_connected};
 use crate::brain::announced_owner;
 use crate::overlay::{Overlay, ShowingInput};
@@ -65,6 +66,12 @@ fn start(
         .map(|name| find_target(name, a.mode))
         .transpose()?;
     let mut backends = win::backends(target, a.mode == Mode::Background)?;
+    // Multitask: Background typing reaches the control it clicked, while
+    // the user keeps working in another app.
+    if a.mode == Mode::Background && target.is_some() {
+        let input = std::mem::replace(&mut backends.input, Box::new(NoInput));
+        backends.input = Box::new(BackgroundTyping::new(input, WindowControl));
+    }
     // Only modes that act post input; a missing overlay never stops a task.
     if a.mode != Mode::DryRun
         && let Ok(overlay) = Overlay::start()
@@ -74,9 +81,7 @@ fn start(
     }
     if a.mode == Mode::Drive && target.is_none() {
         let input = std::mem::replace(&mut backends.input, Box::new(NoInput));
-        // The window the task came from (terminal, editor, the popover).
-        let start = window_in_front();
-        backends.input = Box::new(SafeTyping::new(input, move || typing_refused(start)));
+        backends.input = Box::new(SafeTyping::new(input, typing_refused));
     }
     let monitor = win::monitor::Monitor::start()?;
     let mut config = ClientConfig::new(CLIENT_NAME);
