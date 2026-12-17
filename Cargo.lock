@@ -94,7 +94,6 @@ dependencies = [
 [[package]]
 name = "freefall-client-core"
 version = "0.2.0"
-source = "git+https://github.com/walidboulanouar/freefall?rev=2c67a77efcbe2b9241bc88e3819b78595f016530#2c67a77efcbe2b9241bc88e3819b78595f016530"
 dependencies = [
  "freefall-protocol",
  "serde",
