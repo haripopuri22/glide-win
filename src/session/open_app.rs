@@ -1,0 +1,413 @@
+//! `--private APP` when APP isn't running: glide starts it and waits for its
+//! window. Freefall's `find_target` only finds a window that is already on
+//! screen.
+//!
+//! The program is found by full path, never in the current folder: an
+//! absolute path as given, the App Paths registry, System32, Store app
+//! aliases, then the absolute folders of PATH. It is started with
+//! CreateProcess, so an app that needs administrator rights is refused
+//! rather than prompting (glide cannot drive an elevated window anyway).
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// How long a starting app gets to show its window.
+pub const WINDOW_WAIT: Duration = Duration::from_secs(15);
+const LOOK_EVERY: Duration = Duration::from_millis(250);
+
+/// Built-in apps whose window runs under another program than the one that
+/// starts them: (the names people use, the window's program, the starter).
+const LAUNCHERS: &[(&[&str], &str, &str)] = &[(
+    &["calc", "calculator", "calculatorapp"],
+    "CalculatorApp",
+    "calc",
+)];
+
+/// What `--private NAME` binds to: the program whose window it is.
+pub fn window_name(name: &str) -> &str {
+    launcher(name).map_or(name, |(_, window, _)| window)
+}
+
+/// What to start for `--private NAME`.
+pub fn program_name(name: &str) -> &str {
+    launcher(name).map_or(name, |(_, _, start)| start)
+}
+
+fn launcher(name: &str) -> Option<&'static (&'static [&'static str], &'static str, &'static str)> {
+    let stem = stem(name);
+    LAUNCHERS
+        .iter()
+        .find(|(names, _, _)| names.iter().any(|n| n.eq_ignore_ascii_case(stem)))
+}
+
+/// The file name without folders or `.exe`.
+fn stem(name: &str) -> &str {
+    let file = name.rsplit(['\\', '/']).next().unwrap_or(name);
+    file.strip_suffix(".exe")
+        .or_else(|| file.strip_suffix(".EXE"))
+        .unwrap_or(file)
+}
+
+/// What glide can tell about an app before acting.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Presence<T> {
+    OnScreen(T),
+    /// Running, but minimized or on another virtual desktop.
+    Hidden,
+    NotRunning,
+}
+
+/// The app's window, opening the app first if it isn't running. `look`
+/// says where the app is; `open` starts it.
+pub fn find_or_open<T>(
+    name: &str,
+    look: impl Fn() -> Presence<T>,
+    open: impl FnOnce() -> Result<(), String>,
+    wait: Duration,
+) -> Result<T, String> {
+    match look() {
+        Presence::OnScreen(found) => return Ok(found),
+        Presence::Hidden => return Err(hidden(name)),
+        Presence::NotRunning => open()?,
+    }
+    let deadline = Instant::now() + wait;
+    loop {
+        std::thread::sleep(LOOK_EVERY.min(wait));
+        if let Presence::OnScreen(found) = look() {
+            return Ok(found);
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "glide started {name:?}, but no window of it showed within {} s",
+                wait.as_secs()
+            ));
+        }
+    }
+}
+
+fn hidden(name: &str) -> String {
+    format!(
+        "{name:?} is running but minimized or on another desktop; \
+         bring its window back and try again"
+    )
+}
+
+/// The full path of program `name`, never from the current folder.
+pub fn resolve(name: &str, places: &Places) -> Option<PathBuf> {
+    let given = Path::new(name);
+    if given.is_absolute() {
+        return given.is_file().then(|| given.to_path_buf());
+    }
+    if name.contains(['\\', '/']) {
+        return None;
+    }
+    let file = format!("{}.exe", stem(name));
+    places
+        .app_path(&file)
+        .into_iter()
+        .chain(places.folders().map(|folder| folder.join(&file)))
+        .find(|path| path.is_absolute() && path.is_file())
+}
+
+/// The registered full path of a program file, if any.
+pub type AppPaths = Box<dyn Fn(&str) -> Option<PathBuf>>;
+
+/// Where programs are looked up.
+pub struct Places {
+    /// App Paths: the registered full path of `file`, if any.
+    pub app_paths: AppPaths,
+    /// System32, Store app aliases, then PATH's folders, in order.
+    pub folders: Vec<PathBuf>,
+}
+
+impl Places {
+    fn app_path(&self, file: &str) -> Option<PathBuf> {
+        (self.app_paths)(file)
+    }
+
+    /// Only absolute folders: a relative PATH entry means the current one.
+    fn folders(&self) -> impl Iterator<Item = &PathBuf> {
+        self.folders.iter().filter(|folder| folder.is_absolute())
+    }
+}
+
+#[cfg(windows)]
+pub use windows_impl::{look, open, places};
+
+#[cfg(windows)]
+mod windows_impl {
+    use std::path::{Path, PathBuf};
+
+    use freefall_client_core::privacy::TargetBinding;
+    use freefall_windows::win::{self, probe};
+    use freefall_windows::winlist::exe_matches;
+    use windows::Win32::Foundation::{CloseHandle, ERROR_ELEVATION_REQUIRED};
+    use windows::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW,
+    };
+    use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
+    use windows::Win32::System::Threading::{
+        CreateProcessW, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTF_USESHOWWINDOW,
+        STARTUPINFOW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{SW_SHOWNOACTIVATE, SW_SHOWNORMAL};
+    use windows::core::{HSTRING, PWSTR};
+
+    use super::{Places, Presence};
+
+    /// Where `name`'s window is: on screen, hidden, or nowhere.
+    pub fn look(name: &str) -> Presence<TargetBinding> {
+        if let Ok(found) = win::find_target(name) {
+            return Presence::OnScreen(found);
+        }
+        let running = probe::windows()
+            .iter()
+            .any(|(_, w)| probe::image_path(w.owner.pid).is_some_and(|p| exe_matches(&p, name)));
+        if running {
+            Presence::Hidden
+        } else {
+            Presence::NotRunning
+        }
+    }
+
+    /// Start `program` (a full path). `in_front` false (Background) opens
+    /// it without taking the user's focus.
+    pub fn open(program: &Path, in_front: bool) -> Result<(), String> {
+        let path = HSTRING::from(program.as_os_str());
+        let mut command_line: Vec<u16> = format!("\"{}\"", program.display())
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        let startup = STARTUPINFOW {
+            cb: size_of::<STARTUPINFOW>() as u32,
+            dwFlags: STARTF_USESHOWWINDOW,
+            wShowWindow: if in_front {
+                SW_SHOWNORMAL
+            } else {
+                SW_SHOWNOACTIVATE
+            }
+            .0 as u16,
+            ..Default::default()
+        };
+        let mut process = PROCESS_INFORMATION::default();
+        // SAFETY: every pointer is to a local that outlives the call; the
+        // handles it returns are closed below.
+        let started = unsafe {
+            CreateProcessW(
+                &path,
+                Some(PWSTR(command_line.as_mut_ptr())),
+                None,
+                None,
+                false,
+                PROCESS_CREATION_FLAGS(0),
+                None,
+                None,
+                &startup,
+                &mut process,
+            )
+        };
+        match started {
+            Ok(()) => {
+                // SAFETY: handles CreateProcessW just gave us.
+                unsafe {
+                    let _ = CloseHandle(process.hThread);
+                    let _ = CloseHandle(process.hProcess);
+                }
+                Ok(())
+            }
+            Err(e) if e.code() == ERROR_ELEVATION_REQUIRED.to_hresult() => Err(format!(
+                "{} needs administrator rights; glide cannot drive an app running as administrator",
+                program.display()
+            )),
+            Err(e) => Err(format!(
+                "could not start {}: {}",
+                program.display(),
+                e.message()
+            )),
+        }
+    }
+
+    pub fn places() -> Places {
+        let mut folders = Vec::new();
+        folders.extend(system32());
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            folders.push(Path::new(&local).join(r"Microsoft\WindowsApps"));
+        }
+        if let Some(path) = std::env::var_os("PATH") {
+            folders.extend(std::env::split_paths(&path));
+        }
+        Places {
+            app_paths: Box::new(app_path),
+            folders,
+        }
+    }
+
+    fn system32() -> Option<PathBuf> {
+        let mut buffer = [0u16; 260];
+        // SAFETY: the buffer is ours and its length is passed.
+        let length = unsafe { GetSystemDirectoryW(Some(&mut buffer)) } as usize;
+        (length > 0 && length < buffer.len())
+            .then(|| PathBuf::from(String::from_utf16_lossy(&buffer[..length])))
+    }
+
+    /// The registered path of `file` under App Paths, user first.
+    fn app_path(file: &str) -> Option<PathBuf> {
+        let key = HSTRING::from(format!(
+            r"Software\Microsoft\Windows\CurrentVersion\App Paths\{file}"
+        ));
+        [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE]
+            .into_iter()
+            .find_map(|root| registry_default(root, &key))
+            .map(|value| PathBuf::from(value.trim().trim_matches('"')))
+    }
+
+    fn registry_default(root: HKEY, key: &HSTRING) -> Option<String> {
+        let mut buffer = [0u16; 1024];
+        let mut bytes = (buffer.len() * 2) as u32;
+        // SAFETY: the buffer is ours and its size in bytes is passed.
+        let status = unsafe {
+            RegGetValueW(
+                root,
+                key,
+                None,
+                RRF_RT_REG_SZ,
+                None,
+                Some(buffer.as_mut_ptr().cast()),
+                Some(&mut bytes),
+            )
+        };
+        status.is_ok().then(|| {
+            let units = (bytes as usize / 2).saturating_sub(1);
+            String::from_utf16_lossy(&buffer[..units])
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn a_running_app_is_not_opened_again() {
+        let opened = Cell::new(false);
+        let found = find_or_open(
+            "notes",
+            || Presence::OnScreen(7),
+            || {
+                opened.set(true);
+                Ok(())
+            },
+            WINDOW_WAIT,
+        );
+        assert_eq!(found, Ok(7));
+        assert!(!opened.get());
+    }
+
+    #[test]
+    fn a_minimized_app_is_not_opened_a_second_time() {
+        let found: Result<i32, _> = find_or_open(
+            "notes",
+            || Presence::Hidden,
+            || panic!("opened a second copy"),
+            WINDOW_WAIT,
+        );
+        assert!(found.unwrap_err().contains("minimized"));
+    }
+
+    #[test]
+    fn an_app_that_is_not_running_is_opened_and_its_window_found() {
+        let opened = Cell::new(false);
+        let found = find_or_open(
+            "notes",
+            || {
+                if opened.get() {
+                    Presence::OnScreen(7)
+                } else {
+                    Presence::NotRunning
+                }
+            },
+            || {
+                opened.set(true);
+                Ok(())
+            },
+            WINDOW_WAIT,
+        );
+        assert_eq!(found, Ok(7));
+    }
+
+    #[test]
+    fn an_app_that_cannot_start_says_why() {
+        let found: Result<i32, _> = find_or_open(
+            "notes",
+            || Presence::NotRunning,
+            || Err("needs administrator rights".into()),
+            WINDOW_WAIT,
+        );
+        assert!(found.unwrap_err().contains("administrator"));
+    }
+
+    #[test]
+    fn an_app_without_a_window_gives_up_in_time() {
+        let started = Instant::now();
+        let found: Result<i32, _> = find_or_open(
+            "notes",
+            || Presence::NotRunning,
+            || Ok(()),
+            Duration::from_millis(300),
+        );
+        assert!(found.unwrap_err().contains("no window of it showed"));
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn calculator_binds_to_its_app_and_starts_through_calc() {
+        for name in ["calc", "Calculator", "calc.exe", "CalculatorApp"] {
+            assert_eq!(window_name(name), "CalculatorApp");
+            assert_eq!(program_name(name), "calc");
+        }
+        assert_eq!(window_name("notepad"), "notepad");
+    }
+
+    fn places_in(folder: &Path) -> Places {
+        Places {
+            app_paths: Box::new(|_| None),
+            folders: vec![PathBuf::from("."), folder.to_path_buf()],
+        }
+    }
+
+    fn folder_with(test: &str, file: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("glide-open-{}-{test}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(file), b"").unwrap();
+        folder
+    }
+
+    #[test]
+    fn a_program_is_found_by_full_path_in_its_folder() {
+        let folder = folder_with("found", "notes.exe");
+        assert_eq!(
+            resolve("notes", &places_in(&folder)),
+            Some(folder.join("notes.exe"))
+        );
+        assert!(resolve("Notes.exe", &places_in(&folder)).is_some());
+    }
+
+    #[test]
+    fn the_current_folder_and_relative_paths_are_never_used() {
+        let folder = folder_with("relative", "other.exe");
+        assert_eq!(resolve("planted", &places_in(&folder)), None);
+        assert_eq!(resolve(r"sub\notes", &places_in(&folder)), None);
+    }
+
+    #[test]
+    fn app_paths_come_first() {
+        let folder = folder_with("apppaths", "notes.exe");
+        let registered = folder.join("notes.exe");
+        let places = Places {
+            app_paths: Box::new(move |file| (file == "notes.exe").then(|| registered.clone())),
+            folders: vec![],
+        };
+        assert_eq!(resolve("notes", &places), Some(folder.join("notes.exe")));
+    }
+}

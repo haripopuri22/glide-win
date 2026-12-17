@@ -11,6 +11,7 @@ use freefall_client_core::transport::WsTransport;
 use freefall_client_core::{Client, ClientConfig};
 use freefall_windows::{CLIENT_NAME, disclosure, win};
 
+use super::open_app;
 use super::owner::{OwnerProof, OwnerToken};
 use super::task::{Ask, Shared, run_task, stay_connected};
 use crate::brain::announced_owner;
@@ -45,7 +46,11 @@ fn start(
 ) -> Result<(Client<Connection>, Connection, String), String> {
     eprintln!("{}", disclosure(a));
     win::init()?;
-    let target = a.private.as_deref().map(win::find_target).transpose()?;
+    let target = a
+        .private
+        .as_deref()
+        .map(|name| find_target(name, a.mode))
+        .transpose()?;
     let mut backends = win::backends(target, a.mode == Mode::Background)?;
     // Only modes that act post input; a missing overlay never stops a task.
     if a.mode != Mode::DryRun
@@ -98,6 +103,29 @@ fn owner_token(url: &str) -> Result<Option<OwnerToken>, String> {
 fn port_of(url: &str) -> Option<u16> {
     let authority = url.split("://").nth(1)?.split('/').next()?;
     authority.rsplit_once(':')?.1.parse().ok()
+}
+
+/// The `--private` app's window. Background and Drive open the app if it
+/// isn't running (Background without taking the user's focus); Guide and a
+/// dry run never act, so they only look.
+fn find_target(name: &str, mode: Mode) -> Result<TargetBinding, String> {
+    let window = open_app::window_name(name);
+    if !matches!(mode, Mode::Background | Mode::Drive) {
+        return win::find_target(window).map_err(|e| format!("{e} (this mode opens nothing)"));
+    }
+    open_app::find_or_open(
+        name,
+        || open_app::look(window),
+        || {
+            let program = open_app::program_name(name);
+            let path = open_app::resolve(program, &open_app::places()).ok_or_else(|| {
+                format!("no app named {name:?} is installed where glide can find it")
+            })?;
+            eprintln!("{name} isn't running; glide is opening {}", path.display());
+            open_app::open(&path, mode == Mode::Drive)
+        },
+        open_app::WINDOW_WAIT,
+    )
 }
 
 /// Stands in for the input backend for the moment it is wrapped.
