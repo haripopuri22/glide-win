@@ -37,7 +37,7 @@ fn typed_task(options: &TaskOptions) -> i32 {
     }
     let ask = crate::session::Ask::Text(text);
     runner::exit_code(crate::session::desktop::run(options, ask, |line| {
-        println!("{line}")
+        println!("{}", crate::timed(&line))
     }))
 }
 

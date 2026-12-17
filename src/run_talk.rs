@@ -63,7 +63,7 @@ fn send(
     recording: &Recording,
 ) -> Result<(), String> {
     let ask = crate::session::Ask::Speech(recording.pcm());
-    crate::session::desktop::run(options, ask, |line| println!("{line}"))
+    crate::session::desktop::run(options, ask, |line| println!("{}", crate::timed(&line)))
 }
 
 #[cfg(not(windows))]
