@@ -67,6 +67,11 @@ fn start(
         .as_deref()
         .map(|name| find_target(name, a.mode))
         .transpose()?;
+    if a.mode == Mode::Drive
+        && let Some(binding) = target
+    {
+        open_app::process_to_front(binding.pid);
+    }
     let mut backends = win::backends(target, a.mode == Mode::Background)?;
     let input = std::mem::replace(&mut backends.input, Box::new(NoInput));
     backends.input = Box::new(LongScroll::new(input));

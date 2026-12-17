@@ -274,7 +274,7 @@ impl Places {
 }
 
 #[cfg(windows)]
-pub use windows_impl::{look, open, open_named, places, switch_or_open};
+pub use windows_impl::{look, open, open_named, places, process_to_front, switch_or_open};
 
 #[cfg(windows)]
 mod windows_impl {
@@ -413,31 +413,58 @@ mod windows_impl {
 
     /// A visible top-level window whose title names the app.
     fn window_titled(name: &str) -> Option<HWND> {
+        let found = app_windows();
+        let titles: Vec<String> = found.iter().map(|w| w.title.clone()).collect();
+        super::title_match(name, &titles).map(|i| found[i].handle)
+    }
+
+    /// Bring the front-most window of process `pid` to the front. Drive acts
+    /// only on its app's own window: one another app covers is out of reach.
+    pub fn process_to_front(pid: u32) {
+        if let Some(window) = app_windows().into_iter().find(|w| w.pid == pid) {
+            bring_to_front(window.handle);
+        }
+    }
+
+    struct AppWindow {
+        handle: HWND,
+        title: String,
+        pid: u32,
+    }
+
+    /// Visible, unowned, titled top-level windows, front-most first.
+    fn app_windows() -> Vec<AppWindow> {
         use windows::Win32::Foundation::{LPARAM, TRUE};
         use windows::Win32::UI::WindowsAndMessaging::{
-            EnumWindows, GW_OWNER, GetWindow, GetWindowTextW, IsWindowVisible,
+            EnumWindows, GW_OWNER, GetWindow, GetWindowTextW, GetWindowThreadProcessId,
+            IsWindowVisible,
         };
         extern "system" fn each(window: HWND, found: LPARAM) -> windows::core::BOOL {
             // SAFETY: `found` is the Vec below, alive through EnumWindows;
             // plain queries of a window handle.
             unsafe {
-                let found = &mut *(found.0 as *mut Vec<(HWND, String)>);
+                let found = &mut *(found.0 as *mut Vec<AppWindow>);
                 let owned = GetWindow(window, GW_OWNER).is_ok_and(|o| !o.is_invalid());
                 if IsWindowVisible(window).as_bool() && !owned {
                     let mut text = [0u16; 256];
                     let n = GetWindowTextW(window, &mut text);
                     if n > 0 {
-                        found.push((window, String::from_utf16_lossy(&text[..n as usize])));
+                        let mut pid = 0;
+                        GetWindowThreadProcessId(window, Some(&mut pid));
+                        found.push(AppWindow {
+                            handle: window,
+                            title: String::from_utf16_lossy(&text[..n as usize]),
+                            pid,
+                        });
                     }
                 }
             }
             TRUE
         }
-        let mut found: Vec<(HWND, String)> = Vec::new();
+        let mut found: Vec<AppWindow> = Vec::new();
         // SAFETY: the callback only uses `found`, which outlives the call.
         let _ = unsafe { EnumWindows(Some(each), LPARAM(&mut found as *mut _ as isize)) };
-        let titles: Vec<String> = found.iter().map(|(_, t)| t.clone()).collect();
-        super::title_match(name, &titles).map(|i| found[i].0)
+        found
     }
 
     /// Restore and activate `window`. A process that is not in front may
