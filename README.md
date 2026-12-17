@@ -14,14 +14,28 @@ Mac has. glide-win builds that app on top of Freefall instead of forking it:
   over the loopback WebSocket, like the Mac app does.
 - **Capture, accessibility, input, Esc twice** come from Freefall's
   `freefall-windows` crate, pinned to one upstream commit in `Cargo.toml`.
-- **glide-win adds** the tray app, hold-to-talk voice, the companion overlay,
-  first-run setup, settings with keys in Windows Credential Manager, a Drive
-  mode consent screen, and an installer.
+- **glide-win adds** the tray app, typed and spoken tasks (hold Ctrl+Space),
+  a marker where glide is about to act, a switch that lets Claude Code and
+  other MCP clients work through glide, and a one-line installer.
+
+## Install
+
+Windows 10 (2004 or later) or 11, 64-bit. No administrator rights; the brain's
+Python comes with glide. In PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/haripopuri22/glide-win/main/packaging/install.ps1 | iex
+```
+
+It checks the download against the release's `SHA256SUMS` before installing
+anything. **[The install guide](docs/install-windows.md)** covers the zip,
+building from source, the first open of an unsigned app, keys, permissions,
+Claude Code and uninstalling.
 
 ## Status
 
-Early, but usable. Run `glide-tray.exe`: glide sits in the tray, by the clock,
-and starts the bundled brain.
+Early, but usable. glide sits in the tray, by the clock, and starts the
+bundled brain.
 
 - **Type a task:** left-click the icon. Pick a mode: **Dry run** shows what
   glide would do; **Guide** explains and points, never acts; **Background**
@@ -33,7 +47,16 @@ and starts the bundled brain.
   its key is in your environment (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
   `GEMINI_API_KEY`, `OPENROUTER_API_KEY`); **Demo** runs offline. Speech is
   transcribed by OpenAI by default, so voice needs `OPENAI_API_KEY`.
+- **See where it acts:** before each click or keystroke a small ring shows
+  the spot: orange for a click, blue for typing. It never takes the focus and
+  the brain never sees it.
+- **Let Claude Code use it:** turn on **Let Claude Code and other agents use
+  glide** in the tray menu, then `claude mcp add glide -- "<glide folder>\glide.exe" mcp`.
+  Claude Code gets Freefall's MCP tools (observe, run_task, act, ...) through
+  glide, starting in dry run.
 - **Stop:** Esc twice stops everything; **Quit glide** stops the brain too.
+- **Not yet:** Drive mode (the real mouse and keyboard) is built but held back
+  until its safety checks pass on a real Windows desktop.
 
 The brain's log is `%LOCALAPPDATA%\glide\logs\brain.log`; the menu opens it.
 
@@ -44,6 +67,8 @@ glide brain [--model openai:gpt-6-luna]        # prints the brain's URL; Ctrl+C 
 glide --brain ws://127.0.0.1:PORT/v1/session --text "Type Hello" --private notepad --mode background
 glide talk --record 5 --brain ws://127.0.0.1:PORT/v1/session   # or --wav FILE.wav
 glide mic                                      # check the microphone
+glide app --brain ws://127.0.0.1:PORT/v1/session   # stay connected for other agents
+glide mcp                                      # Freefall's MCP server, for Claude Code
 glide --version
 ```
 
@@ -54,9 +79,13 @@ glide --version
 3. [x] Bundle the brain (embedded Python) with glide
 4. [x] Tray app: icon, popover to type a task, model, mode and target app
 5. [x] Hold-to-talk voice (Ctrl+Space)
-6. [ ] Companion overlay and the Drive mode consent screen
-7. [ ] MSI installer and first release
-8. [ ] Speed: patches to the bundled brain, measured against Freefall's
+6. [x] Marker overlay where glide acts
+   - [ ] Drive mode with consent: built ([#16](https://github.com/haripopuri22/glide-win/pull/16)),
+         waiting for its safety checks on a real desktop
+7. [x] Claude Code and other agents through MCP (`glide app`, `glide mcp`,
+       the tray switch)
+8. [ ] One-line installer and first release (installer done; release next)
+9. [ ] Speed: patches to the bundled brain, measured against Freefall's
        own benchmarks
 
 Each step lands as its own small pull request.
