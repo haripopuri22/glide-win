@@ -1,0 +1,189 @@
+# Install glide on Windows
+
+glide is an unofficial Windows app for [Freefall](https://github.com/walidboulanouar/freefall),
+the open-source voice and screen agent. It is not affiliated with or endorsed
+by the Freefall authors. This guide follows Freefall's own
+[Mac install guide](https://github.com/walidboulanouar/freefall#install) step for step.
+
+Windows 10 version 2004 or later, or Windows 11, on a 64-bit x64 PC. No
+administrator rights are needed: glide installs for your account only, and
+it brings its own Python (the brain), so you install nothing else.
+
+## Install
+
+**One line in PowerShell.** It checks the download's SHA-256 against the
+release's `SHA256SUMS` before it installs anything:
+
+```powershell
+irm https://raw.githubusercontent.com/haripopuri22/glide-win/main/packaging/install.ps1 | iex
+```
+
+It puts glide in `%LOCALAPPDATA%\Programs\glide`, adds **glide** to the Start
+menu, and starts it. Running it again installs the latest release over the old
+one; it closes a running glide first. To read the script before running it,
+open [packaging/install.ps1](../packaging/install.ps1).
+
+Optional settings for the script, as environment variables:
+
+| Variable | Effect |
+|---|---|
+| `GLIDE_INSTALL_DIR` | install somewhere else |
+| `GLIDE_NO_OPEN=1` | do not start glide when done |
+| `GLIDE_NO_SHORTCUT=1` | do not add glide to the Start menu |
+
+**Or download the zip** from the
+[releases page](https://github.com/haripopuri22/glide-win/releases/latest):
+`glide-windows-x64.zip` and `SHA256SUMS`. Check it, then unpack it anywhere:
+
+```powershell
+(Get-FileHash .\glide-windows-x64.zip -Algorithm SHA256).Hash.ToLower()   # must equal the line in SHA256SUMS
+Expand-Archive .\glide-windows-x64.zip "$env:LOCALAPPDATA\Programs\glide"
+& "$env:LOCALAPPDATA\Programs\glide\glide-tray.exe"
+```
+
+**Or build it from source.** You need Rust (the MSVC toolchain, through
+[rustup](https://rustup.rs)), PowerShell 7 and Python 3.13 to run pip:
+
+```powershell
+git clone https://github.com/haripopuri22/glide-win; cd glide-win
+pwsh packaging\bundle-brain.ps1 -HostPython py -HostPythonArgs -3.13   # packaging\out\glide-windows-x64.zip
+```
+
+The script builds glide, downloads Python and the brain's dependencies pinned
+by hash, and ends with a smoke test. Unpack the zip it makes, as above.
+
+**First open of a download.** glide is not code-signed yet:
+
+1. If Windows says **Windows protected your PC** (SmartScreen), click **More
+   info**, then **Run anyway**. Once is enough.
+2. If **Smart App Control** is on, Windows runs only signed apps and blocks
+   glide; there is no per-app exception. Build glide yourself, or wait for a
+   signed release.
+
+The one-line installer avoids the SmartScreen prompt: it checks the download
+against `SHA256SUMS` itself and unblocks only the files it installed.
+
+## First run
+
+glide sits in the **tray**, by the clock (click **^** if Windows hides it). It
+starts its brain, Freefall's, and the icon says when the brain is ready.
+
+1. **No key yet?** Right-click the icon, **Model**, **Demo**. Demo is a
+   scripted model with no key and no network. Then left-click the icon, type
+   anything, and press **Run**: a **dry run** plans each step on your real
+   screen and clicks nothing.
+2. **Add a model key.** glide reads keys from your environment and never
+   writes them anywhere. In PowerShell, for example:
+
+   ```powershell
+   [Environment]::SetEnvironmentVariable("OPENAI_API_KEY", "sk-...", "User")
+   ```
+
+   Then **Quit glide** from the tray menu and open it again from the Start
+   menu. The **Model** menu offers each model whose key is set:
+   `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` or
+   `OPENROUTER_API_KEY`. Speech is transcribed by OpenAI by default, so
+   talking needs `OPENAI_API_KEY` whatever the model.
+
+To try the same demo from a terminal:
+
+```powershell
+cd "$env:LOCALAPPDATA\Programs\glide"
+.\glide.exe brain --model fake:demo          # prints the brain's URL; leave it running
+.\glide.exe --brain ws://127.0.0.1:PORT/v1/session --text hi   # in a second terminal
+```
+
+**Start glide when you sign in** (optional): press Win+R, type
+`shell:startup`, and copy the **glide** shortcut from the Start menu into that
+folder.
+
+## Use it
+
+**Talk: hold Ctrl+Space** from any app, and let go when you are done. The
+popover shows what the brain heard and what it does. Or left-click the icon
+and type. If another app already uses Ctrl+Space, the tray menu says so.
+
+**Four modes.** Pick one in the popover.
+
+| Mode | What it does | Your pointer | When you press Esc twice |
+|---|---|---|---|
+| Dry run | Plans every step on your real screen and posts nothing. | untouched | everything stops |
+| Guide | Answers how-to questions in words; never clicks or types. | untouched | everything stops |
+| Background | Clicks and types inside one app, named in the App box (for example `notepad`), by sending input to that app only. Another app can stay in front. | never moves | everything stops |
+| Drive | Uses the real mouse and keyboard. **Not available yet:** it is waiting for its safety checks on a real Windows desktop. | moves | everything stops |
+
+Naming an app in the App box also limits what glide **shares** to that app's
+windows (Private mode). Without one, glide shares your whole main display.
+Windows draws a **yellow border** around whatever is shared, for as long as it
+is shared.
+
+Before each click or keystroke, glide shows a small ring where it is about to
+act: orange for a click, blue for typing, grey for a move. The ring never
+takes the focus, lets your clicks through, and is left out of what the brain
+sees.
+
+**Esc twice** within a second stops everything, in every mode. It may not
+reach glide while a window running as administrator has focus: click another
+window first.
+
+## Permissions
+
+Windows asks for less than macOS:
+
+| What | Why | Where |
+|---|---|---|
+| Microphone | hold-to-talk, open only while Ctrl+Space is held | Settings > Privacy & security > Microphone > **Let desktop apps access your microphone** |
+| Screen capture | frames for the model | no permission; the yellow border shows what is shared |
+| Input | Background clicks and typing | no permission; Windows does not let glide act in apps running as administrator |
+
+`glide mic` records three seconds and says whether it heard anything, so you can
+check the microphone from a terminal.
+
+## Use it from Claude Code (MCP)
+
+glide carries Freefall's MCP server, so Claude Code, Codex, Cursor or any MCP
+client can look at your screen and run tasks through glide:
+
+1. In the tray menu, turn on **Let Claude Code and other agents use glide**.
+   glide then keeps a session open to its brain, in dry run, sharing your main
+   display. The menu says when agents can see your screen. It pauses while a
+   task of yours runs, and Esc twice ends it.
+2. Register glide once:
+
+   ```powershell
+   claude mcp add glide -- "$env:LOCALAPPDATA\Programs\glide\glide.exe" mcp
+   ```
+
+Claude Code then has Freefall's tools: `freefall_observe`, `freefall_run_task`,
+`freefall_act`, `freefall_decide`, `freefall_stop`, `freefall_set_mode` and
+more. With observe and act, Claude Code does the thinking on your own Claude
+plan; `freefall_run_task` uses the model picked in glide. If glide is not
+running, the MCP server only sees the screen itself, in dry run.
+
+## Files
+
+| Path | What |
+|---|---|
+| `%LOCALAPPDATA%\Programs\glide` | glide, glide-tray and the brain |
+| `%LOCALAPPDATA%\glide\settings.txt` | the model you picked and whether agents may use glide; never keys |
+| `%LOCALAPPDATA%\glide\logs\brain.log` | the brain's log (tray menu: **Open the brain's log**) |
+| `%LOCALAPPDATA%\glide\logs\agents.log` | the agents' session (tray menu: **Open the agents' log**) |
+| `%LOCALAPPDATA%\glide\voice` | a recording, only until its task ends |
+
+## Uninstall
+
+1. **Quit glide** from the tray menu.
+2. Delete `%LOCALAPPDATA%\Programs\glide`, the **glide** shortcut in the Start
+   menu (and in `shell:startup` if you added it) and `%LOCALAPPDATA%\glide`.
+3. If you added glide to Claude Code: `claude mcp remove glide`.
+4. Remove your model keys if you no longer want them:
+   `[Environment]::SetEnvironmentVariable("OPENAI_API_KEY", $null, "User")`.
+
+## What leaves your computer
+
+glide and its brain run on your PC and talk over loopback only. During a task
+the brain sends what the model needs (the shared frames, your words, and your
+recording to the speech-to-text provider) to the provider of the model you
+picked, with your key. Demo sends nothing. Freefall's
+[What leaves your computer](https://github.com/walidboulanouar/freefall#what-leaves-your-computer)
+describes the brain's side in full.
