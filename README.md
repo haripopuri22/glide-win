@@ -51,8 +51,8 @@ bundled brain.
 - **Drive asks first:** the first time, a box asks whether glide may use your
   mouse and keyboard. During a task, keep your hands off them. glide asks
   again before a step that closes an app, sends or deletes; no answer in time
-  means no. It never types into a terminal or into a launcher that runs what
-  is typed (Run, Start search, File Explorer).
+  means no. With the whole screen shared, it never types into a terminal or
+  into a launcher that runs what is typed (Run, Start search, File Explorer).
 - **Say a task:** hold **Ctrl+Space**, talk, let go. The popover shows what the
   brain heard and what it does, with the same mode and app.
 - **Pick the model:** right-click the icon, **Model**. A model is offered when
