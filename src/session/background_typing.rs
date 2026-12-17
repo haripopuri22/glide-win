@@ -176,6 +176,22 @@ fn is_typing(event: &PlannedEvent) -> bool {
     )
 }
 
+/// A batch's keys and pauses, when it holds nothing else but pointer moves.
+/// In Background the pointer never moves, so a move in a typing batch
+/// changes nothing: the keys still go to the control last clicked, which is
+/// the focus glide reports.
+fn typing_only(events: &[PlannedEvent]) -> Option<Vec<PlannedEvent>> {
+    let keys: Vec<PlannedEvent> = events
+        .iter()
+        .filter(|e| !matches!(e, PlannedEvent::MouseMove { .. }))
+        .cloned()
+        .collect();
+    let only_keys = keys
+        .iter()
+        .all(|e| is_typing(e) || matches!(e, PlannedEvent::Sleep { .. }));
+    (only_keys && keys.iter().any(is_typing)).then_some(keys)
+}
+
 /// Where the task last pressed the mouse, after these events.
 fn last_click(events: &[PlannedEvent], before: Option<(f64, f64)>) -> Option<(f64, f64)> {
     let mut at = None;
@@ -264,10 +280,7 @@ impl<C: Control> Input for BackgroundTyping<C> {
         mode: Mode,
         target: Option<TargetBinding>,
     ) -> Result<&'static str, String> {
-        let typing_only = !events.is_empty()
-            && events
-                .iter()
-                .all(|e| is_typing(e) || matches!(e, PlannedEvent::Sleep { .. }));
+        let typing = typing_only(events);
         if let (Mode::Background, Some(target)) = (mode, target) {
             if let Some((at, buttons)) = click(events) {
                 self.control.send(target, at, &buttons)?;
@@ -278,8 +291,8 @@ impl<C: Control> Input for BackgroundTyping<C> {
                 self.control.send(target, at, &turns)?;
                 return Ok("background-control");
             }
-            if let (Some(at), true) = (self.clicked.get(), typing_only) {
-                return self.type_into_clicked(events, target, at);
+            if let (Some(at), Some(keys)) = (self.clicked.get(), typing) {
+                return self.type_into_clicked(&keys, target, at);
             }
         }
         let posted = self.inner.post(events, mode, target)?;
@@ -579,6 +592,27 @@ mod tests {
         assert_eq!(passed.get(), 0);
         let typed_ok = vec![Message::Char('o' as u16), Message::Char('k' as u16)];
         assert_eq!(log.borrow()[1], ((40.0, 50.0), typed_ok));
+    }
+
+    #[test]
+    fn a_pointer_move_in_a_typing_batch_does_not_send_its_keys_elsewhere() {
+        let sent = Sent::default();
+        let log = sent.0.clone();
+        let passed = std::rc::Rc::new(std::cell::Cell::new(0));
+        let mut input = BackgroundTyping::new(Box::new(Passed(passed.clone())), sent);
+        input
+            .post(&click_at(40.0, 50.0), Mode::Background, Some(target()))
+            .unwrap();
+        let typed = [
+            PlannedEvent::MouseMove { x: 90.0, y: 90.0 },
+            PlannedEvent::Unicode { text: "a b".into() },
+        ];
+        assert_eq!(
+            input.post(&typed, Mode::Background, Some(target())),
+            Ok("background-control")
+        );
+        assert_eq!(passed.get(), 0);
+        assert_eq!(log.borrow()[1].0, (40.0, 50.0));
     }
 
     #[test]
