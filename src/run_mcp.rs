@@ -15,11 +15,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use crate::brain::announced_port;
+#[cfg(windows)]
+use crate::brain::ProcessGroup;
+use crate::brain::{GLIDE_PORT, announced_port};
 use crate::run_brain::{announce_file, find_python, no_python_message, python_candidates};
 
-const NO_BRAIN: &str = "glide mcp: no glide brain is running, so Freefall's MCP server \
-     sees the screen itself, in dry-run only. Start glide (the tray), then restart this.";
+const NO_BRAIN: &str = "glide mcp: glide's brain is not running yet. Until it is, Freefall's \
+     MCP server sees the screen itself, in dry-run only. Start glide (the tray).";
 
 pub fn run(python: Option<PathBuf>) -> i32 {
     let Some(python) = python.or_else(|| find_python(&python_candidates(), |path| path.is_file()))
@@ -27,18 +29,35 @@ pub fn run(python: Option<PathBuf>) -> i32 {
         eprintln!("{}", no_python_message());
         return 1;
     };
-    let port = announced_port(&announce_file()).filter(|port| is_listening(*port));
-    if port.is_none() {
+    // Glide's brain, never another Freefall brain: with none running yet,
+    // glide's own port, where the tray's brain will listen when it starts.
+    let announced = announced_port(&announce_file()).filter(|port| is_listening(*port));
+    if announced.is_none() {
         eprintln!("{NO_BRAIN}");
     }
-    // stdin and stdout are the MCP connection: the server inherits both.
-    match mcp_server(&python, port).status() {
-        Ok(status) => status.code().unwrap_or(1),
+    match serve(mcp_server(&python, announced.unwrap_or(GLIDE_PORT))) {
+        Ok(code) => code,
         Err(e) => {
             eprintln!("cannot start Freefall's MCP server: {e}");
             1
         }
     }
+}
+
+/// Run the server until it ends; it ends with glide too, however glide
+/// ends. stdin and stdout are the MCP connection: the server inherits both.
+fn serve(mut command: Command) -> std::io::Result<i32> {
+    let mut child = command.spawn()?;
+    #[cfg(windows)]
+    let _group = {
+        let group = ProcessGroup::new()?;
+        if let Err(e) = group.add(&child) {
+            let _ = child.kill();
+            return Err(e);
+        }
+        group
+    };
+    Ok(child.wait()?.code().unwrap_or(1))
 }
 
 /// An announced brain that was killed leaves its file behind: only a port
@@ -49,12 +68,11 @@ fn is_listening(port: u16) -> bool {
 }
 
 /// `python -I -B -m freefall.cli mcp`, pointed at the brain on `port`.
-fn mcp_server(python: &Path, port: Option<u16>) -> Command {
+fn mcp_server(python: &Path, port: u16) -> Command {
     let mut command = Command::new(python);
-    command.args(["-I", "-B", "-m", "freefall.cli", "mcp"]);
-    if let Some(port) = port {
-        command.env("FREEFALL_PORT", port.to_string());
-    }
+    command
+        .args(["-I", "-B", "-m", "freefall.cli", "mcp"])
+        .env("FREEFALL_PORT", port.to_string());
     command
 }
 
@@ -65,7 +83,7 @@ mod tests {
 
     #[test]
     fn the_server_is_pointed_at_glides_brain() {
-        let command = mcp_server(Path::new("python.exe"), Some(5123));
+        let command = mcp_server(Path::new("python.exe"), 5123);
         let arguments: Vec<_> = command.get_args().collect();
         assert_eq!(arguments, ["-I", "-B", "-m", "freefall.cli", "mcp"]);
         let port = command
@@ -82,11 +100,5 @@ mod tests {
         assert!(is_listening(port));
         drop(listener);
         assert!(!is_listening(port));
-    }
-
-    #[test]
-    fn without_a_brain_the_port_is_left_alone() {
-        let command = mcp_server(Path::new("python.exe"), None);
-        assert_eq!(command.get_envs().count(), 0);
     }
 }

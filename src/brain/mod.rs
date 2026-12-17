@@ -11,6 +11,8 @@ mod port;
 mod process;
 
 pub use announce::{Announcement, announced_port};
+#[cfg(windows)]
+pub use group::ProcessGroup;
 pub use launch::{Endpoint, Launch, bundled_python};
-pub use port::free_loopback_port;
+pub use port::{GLIDE_PORT, free_loopback_port, loopback_port_preferring};
 pub use process::{BrainProcess, StartError};
