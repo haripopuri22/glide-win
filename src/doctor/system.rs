@@ -17,7 +17,7 @@ use crate::brain::announced_port;
 use crate::model::{FreefallConfig, has_key_in_environment};
 use crate::run_brain::{announce_file, find_python, python_candidates};
 use crate::settings::{Settings, settings_file};
-use crate::tray::talk_key;
+use crate::tray::state::TrayState;
 
 const SYSTEM_ENVIRONMENT: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
 const CONSENT_STORE: &str =
@@ -26,20 +26,22 @@ const TRAY_ANSWERS_WITHIN: Duration = Duration::from_millis(300);
 
 pub fn gather() -> Facts {
     let tray_running = tray_running();
-    let for_the_tray = |name: &str| key_place(name) == KeyPlace::ForTheTray;
+    let tray_state = tray_running.then(TrayState::read).flatten();
+    let place = |name: &str| as_the_tray_sees(key_place(name), name, tray_state.as_ref());
+    let for_the_tray = |name: &str| place(name) == KeyPlace::ForTheTray;
     Facts {
         windows_build: windows_build(),
         brain: find_python(&python_candidates(), Path::is_file),
         keys: key_names()
             .into_iter()
-            .map(|name| (name, key_place(name)))
+            .map(|name| (name, place(name)))
             .collect(),
         picked_model: Settings::load(&settings_file()).model,
         freefall_config: FreefallConfig::seen_by(&for_the_tray),
         microphone_allowed: microphone_allowed(),
         microphone_found: microphone_found(),
         brain_port: tray_running.then(answering_brain).flatten(),
-        talk_key: talk_key_state(tray_running),
+        talk_key: talk_key_state(tray_running, tray_state.as_ref()),
         tray_running,
         smart_app_control_on: smart_app_control_on(),
     }
@@ -54,6 +56,18 @@ fn key_place(name: &str) -> KeyPlace {
         (true, _) => KeyPlace::ForTheTray,
         (false, true) => KeyPlace::ThisTerminalOnly,
         (false, false) => KeyPlace::Nowhere,
+    }
+}
+
+/// A key set for the user that the running tray did not start with is the
+/// tray's only once it starts again. An older tray that wrote no state is
+/// taken at the registry's word.
+fn as_the_tray_sees(place: KeyPlace, name: &str, tray: Option<&TrayState>) -> KeyPlace {
+    match (place, tray) {
+        (KeyPlace::ForTheTray, Some(tray)) if !tray.keys.iter().any(|k| k == name) => {
+            KeyPlace::SinceGlideStarted
+        }
+        _ => place,
     }
 }
 
@@ -184,7 +198,7 @@ fn tray_running() -> bool {
 
 /// Who has Ctrl+Space: what the running tray wrote down, or, with no tray,
 /// whether doctor can take the keys.
-fn talk_key_state(tray_running: bool) -> TalkKey {
+fn talk_key_state(tray_running: bool, tray: Option<&TrayState>) -> TalkKey {
     if !tray_running {
         return if talk_key_free() {
             TalkKey::Free
@@ -192,7 +206,7 @@ fn talk_key_state(tray_running: bool) -> TalkKey {
             TalkKey::Taken
         };
     }
-    match talk_key::recorded() {
+    match tray.map(|tray| tray.talk_key_held) {
         Some(true) => TalkKey::HeldByGlide,
         Some(false) => TalkKey::Taken,
         None => TalkKey::Unknown,

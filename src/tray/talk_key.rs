@@ -57,28 +57,6 @@ pub fn register(window: HWND) -> Result<(), String> {
     .map_err(|_| format!("{KEYS} is taken by another app, so hold-to-talk is off"))
 }
 
-/// `%LOCALAPPDATA%\\glide\\talk-key.txt`: whether the running tray got the
-/// keys, for `glide doctor`. Only true while that tray runs.
-pub fn record_file() -> std::path::PathBuf {
-    crate::data_folder().join("talk-key.txt")
-}
-
-/// Write down whether the tray got the keys; doctor only, so a failure is
-/// not worth stopping for.
-pub fn record(held: bool) {
-    let _ = std::fs::create_dir_all(crate::data_folder());
-    let _ = std::fs::write(record_file(), if held { "held" } else { "taken" });
-}
-
-/// What the tray wrote down, if anything.
-pub fn recorded() -> Option<bool> {
-    match std::fs::read_to_string(record_file()).ok()?.trim() {
-        "held" => Some(true),
-        "taken" => Some(false),
-        _ => None,
-    }
-}
-
 pub fn unregister(window: HWND) {
     // SAFETY: our own window's hotkey.
     let _ = unsafe { UnregisterHotKey(Some(window), HOTKEY_ID) };

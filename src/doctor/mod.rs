@@ -62,6 +62,9 @@ impl Check {
 pub enum KeyPlace {
     Nowhere,
     ThisTerminalOnly,
+    /// Set for the user, but after the running tray started: it sees the
+    /// key once it starts again.
+    SinceGlideStarted,
     ForTheTray,
 }
 
@@ -97,6 +100,12 @@ pub struct Facts {
 }
 
 impl Facts {
+    fn has_key_since_glide_started(&self) -> bool {
+        self.keys
+            .iter()
+            .any(|(_, place)| *place == KeyPlace::SinceGlideStarted)
+    }
+
     fn key(&self, name: &str) -> KeyPlace {
         self.keys
             .iter()
@@ -175,6 +184,10 @@ fn model(facts: &Facts) -> Vec<Check> {
             Check::ok("model: chosen by Freefall's own configuration")
         }
         None => match Model::first_that_can_run(&tray_has) {
+            model if model.keys.is_empty() && facts.has_key_since_glide_started() => Check::warn(
+                "model: a model key was set after glide started, so only the offline demo runs",
+                RESTART_FIX,
+            ),
             model if model.keys.is_empty() => Check::warn(
                 "model: no model key is set, so only the offline demo runs",
                 set_key_fix(VOICE_KEY),
@@ -194,26 +207,32 @@ fn dropped_pick(facts: &Facts, spec: &str) -> Check {
         );
     };
     let key = model.keys[0];
-    let in_terminal = model
-        .keys
-        .iter()
-        .any(|k| facts.key(k) == KeyPlace::ThisTerminalOnly);
-    let where_set = if in_terminal {
-        "is set only in this terminal, where glide's tray cannot see it"
+    let place = |wanted| model.keys.iter().any(|k| facts.key(k) == wanted);
+    let (where_set, fix) = if place(KeyPlace::SinceGlideStarted) {
+        ("was set after glide started", RESTART_FIX.to_string())
+    } else if place(KeyPlace::ThisTerminalOnly) {
+        (
+            "is set only in this terminal, where glide's tray cannot see it",
+            set_key_fix(key),
+        )
     } else {
-        "is not set"
+        ("is not set", set_key_fix(key))
     };
     Check::warn(
         format!(
             "model: {} is picked, but {key} {where_set}, so glide uses another model",
             model.name
         ),
-        set_key_fix(key),
+        fix,
     )
 }
 
 fn voice(facts: &Facts) -> Check {
     match facts.key(VOICE_KEY) {
+        KeyPlace::SinceGlideStarted => Check::warn(
+            format!("voice: {VOICE_KEY} was set after glide started, so glide cannot use it yet"),
+            RESTART_FIX,
+        ),
         KeyPlace::ForTheTray => Check::ok(format!(
             "voice: {VOICE_KEY} is set (OpenAI turns your speech into text)"
         )),
@@ -229,6 +248,8 @@ fn voice(facts: &Facts) -> Check {
         ),
     }
 }
+
+const RESTART_FIX: &str = "quit glide from its tray menu and start it again";
 
 fn set_key_fix(key: &str) -> String {
     format!(
@@ -310,7 +331,12 @@ pub fn render(version: &str, checks: &[Check]) -> String {
         };
         text.push_str(&format!("  {label}  {}\n", check.what));
     }
-    let fixes: Vec<&String> = checks.iter().filter_map(|c| c.fix.as_ref()).collect();
+    let mut fixes: Vec<&String> = Vec::new();
+    for fix in checks.iter().filter_map(|c| c.fix.as_ref()) {
+        if !fixes.contains(&fix) {
+            fixes.push(fix);
+        }
+    }
     if fixes.is_empty() {
         text.push_str("\nNothing to fix.\n");
     } else {
@@ -458,6 +484,28 @@ mod tests {
         };
         let found = statuses(&facts);
         assert_eq!(found.iter().filter(|s| **s == Status::Fail).count(), 2);
+    }
+
+    #[test]
+    fn a_key_set_after_glide_started_asks_for_a_restart() {
+        let facts = Facts {
+            keys: vec![("OPENAI_API_KEY", KeyPlace::SinceGlideStarted)],
+            ..healthy()
+        };
+        let found = checks(&facts);
+        assert!(
+            found[2].what.contains("after glide started"),
+            "{:?}",
+            found[2]
+        );
+        assert!(
+            found[3].what.contains("after glide started"),
+            "{:?}",
+            found[3]
+        );
+        assert_eq!(found[3].fix.as_deref(), Some(RESTART_FIX));
+        let text = render("glide 1.0.0", &found);
+        assert_eq!(text.matches(RESTART_FIX).count(), 1, "said once: {text}");
     }
 
     #[test]

@@ -8,6 +8,7 @@
 //! Windows call runs: a call to the shell can dispatch messages to this
 //! window, which read the state again.
 
+use super::state::TrayState;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
@@ -130,7 +131,15 @@ fn open() -> Result<(), String> {
     let model = models.planner.as_deref().and_then(Model::find);
     let brain_result = start_brain_in_background(window, models);
     let registered = talk_key::register(window);
-    talk_key::record(registered.is_ok());
+    TrayState {
+        talk_key_held: registered.is_ok(),
+        keys: crate::doctor::key_names()
+            .into_iter()
+            .filter(|name| crate::model::has_key_in_environment(name))
+            .map(str::to_string)
+            .collect(),
+    }
+    .write();
     let talk_line = match registered {
         Ok(()) => format!("Hold {KEYS} to talk"),
         Err(why) => why,
