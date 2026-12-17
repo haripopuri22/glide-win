@@ -7,11 +7,15 @@
 //! are lost: typing into Notepad behind another app did nothing.
 //!
 //! glide sends them to the control the task last clicked instead: the
-//! app's child window under that point. It also gives the common text
+//! app's child window under that point. Clicks go the same way: to the
+//! app's control at the point, even when the user's own window covers it
+//! (Freefall's click goes to whatever window is on top there, and refuses
+//! when that isn't the app). It also gives the common text
 //! shortcuts their edit messages, which need no held Ctrl: Ctrl+A, C, V, X
 //! and Z. Other shortcuts are refused with a hint, as Freefall does.
 
 use freefall_client_core::backend::Input;
+use freefall_client_core::lines::Button;
 use freefall_client_core::plan::PlannedEvent;
 use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::Mode;
@@ -23,6 +27,40 @@ pub enum Message {
     KeyDown(u16),
     KeyUp(u16),
     Edit(EditCommand),
+    /// A button pressed or released at the batch's point (true: down).
+    Button {
+        right: bool,
+        down: bool,
+    },
+}
+
+/// The point and button messages of a plain click batch: one point, then
+/// presses and releases (a click, a double click, a right click). None for
+/// anything else (drags, scrolls, keys), which goes the usual way.
+pub fn click(events: &[PlannedEvent]) -> Option<((f64, f64), Vec<Message>)> {
+    let mut at = None;
+    let mut buttons = Vec::new();
+    for event in events {
+        match event {
+            PlannedEvent::MouseMove { x, y } if buttons.is_empty() => at = Some((*x, *y)),
+            PlannedEvent::MouseDown { button } | PlannedEvent::MouseUp { button } => {
+                let right = match button {
+                    Button::Left => false,
+                    Button::Right => true,
+                    _ => return None,
+                };
+                let down = matches!(event, PlannedEvent::MouseDown { .. });
+                buttons.push(Message::Button { right, down });
+            }
+            PlannedEvent::Sleep { .. } => {}
+            _ => return None,
+        }
+    }
+    let presses = buttons
+        .iter()
+        .filter(|b| matches!(b, Message::Button { down: true, .. }))
+        .count();
+    (presses > 0 && presses * 2 == buttons.len()).then_some((at?, buttons))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -178,10 +216,15 @@ impl<C: Control> Input for BackgroundTyping<C> {
             && events
                 .iter()
                 .all(|e| is_typing(e) || matches!(e, PlannedEvent::Sleep { .. }));
-        if let (Mode::Background, Some(target), Some(at), true) =
-            (mode, target, self.clicked, typing_only)
-        {
-            return self.type_into_clicked(events, target, at);
+        if let (Mode::Background, Some(target)) = (mode, target) {
+            if let Some((at, buttons)) = click(events) {
+                self.control.send(target, at, &buttons)?;
+                self.clicked = Some(at);
+                return Ok("background-control");
+            }
+            if let (Some(at), true) = (self.clicked, typing_only) {
+                return self.type_into_clicked(events, target, at);
+            }
         }
         let posted = self.inner.post(events, mode, target)?;
         self.clicked = last_click(events, self.clicked);
@@ -219,7 +262,8 @@ impl Control for WindowControl {
         use windows::Win32::Graphics::Gdi::ScreenToClient;
         use windows::Win32::UI::WindowsAndMessaging::{
             CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx, PostMessageW, WM_CHAR,
-            WM_COPY, WM_CUT, WM_KEYDOWN, WM_KEYUP, WM_PASTE, WM_UNDO,
+            WM_COPY, WM_CUT, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+            WM_PASTE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_UNDO,
         };
 
         const EM_SETSEL: u32 = 0x00B1;
@@ -236,12 +280,14 @@ impl Control for WindowControl {
         // SAFETY: plain queries and posts to windows of the bound app.
         unsafe {
             let mut control: HWND = top;
+            let mut inside: POINT;
             loop {
                 let mut point = POINT {
                     x: x as i32,
                     y: y as i32,
                 };
                 let _ = ScreenToClient(control, &mut point);
+                inside = point;
                 let child =
                     ChildWindowFromPointEx(control, point, CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT);
                 if child.0.is_null() || child == control {
@@ -256,8 +302,20 @@ impl Control for WindowControl {
                 PostMessageW(Some(control), msg, WPARAM(w), LPARAM(l))
                     .map_err(|e| format!("post: {}", e.message()))
             };
+            // Client coordinates of the point in `control`, as mouse messages carry them.
+            let at = ((inside.y as u16 as isize) << 16) | (inside.x as u16 as isize);
             for message in messages {
                 match message {
+                    Message::Button { right, down } => {
+                        let (msg, held) = match (right, down) {
+                            (false, true) => (WM_LBUTTONDOWN, 0x0001),
+                            (false, false) => (WM_LBUTTONUP, 0),
+                            (true, true) => (WM_RBUTTONDOWN, 0x0002),
+                            (true, false) => (WM_RBUTTONUP, 0),
+                        };
+                        post(WM_MOUSEMOVE, 0, at)?;
+                        post(msg, held, at)?;
+                    }
                     Message::Char(unit) => post(WM_CHAR, *unit as usize, 1)?,
                     Message::KeyDown(vk) => post(WM_KEYDOWN, *vk as usize, 1)?,
                     Message::KeyUp(vk) => post(WM_KEYUP, *vk as usize, 0xC000_0001u32 as isize)?,
@@ -276,7 +334,6 @@ impl Control for WindowControl {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use freefall_client_core::lines::Button;
 
     fn keys(key: &str) -> Result<Result<u16, char>, String> {
         Ok(match key {
@@ -403,8 +460,46 @@ mod tests {
             input.post(&typed, Mode::Background, Some(target())),
             Ok("background-control")
         );
-        assert_eq!(passed.get(), 1, "the click went the usual way");
-        assert_eq!(log.borrow()[0].0, (40.0, 50.0));
+        assert_eq!(passed.get(), 0);
+        let typed_ok = vec![Message::Char('o' as u16), Message::Char('k' as u16)];
+        assert_eq!(log.borrow()[1], ((40.0, 50.0), typed_ok));
+    }
+
+    #[test]
+    fn a_click_goes_to_the_control_at_its_point_even_when_covered() {
+        let sent = Sent::default();
+        let log = sent.0.clone();
+        let passed = std::rc::Rc::new(std::cell::Cell::new(0));
+        let mut input = BackgroundTyping::new(Box::new(Passed(passed.clone())), sent);
+        input
+            .post(&click_at(40.0, 50.0), Mode::Background, Some(target()))
+            .unwrap();
+        assert_eq!(passed.get(), 0, "not Freefall's on-top click");
+        let press = Message::Button {
+            right: false,
+            down: true,
+        };
+        let release = Message::Button {
+            right: false,
+            down: false,
+        };
+        assert_eq!(log.borrow()[0], ((40.0, 50.0), vec![press, release]));
+    }
+
+    #[test]
+    fn drags_and_moves_go_the_usual_way() {
+        let drag = [
+            PlannedEvent::MouseMove { x: 1.0, y: 1.0 },
+            PlannedEvent::MouseDown {
+                button: Button::Left,
+            },
+            PlannedEvent::MouseMove { x: 9.0, y: 9.0 },
+            PlannedEvent::MouseUp {
+                button: Button::Left,
+            },
+        ];
+        assert!(click(&drag).is_none());
+        assert!(click(&[PlannedEvent::MouseMove { x: 1.0, y: 1.0 }]).is_none());
     }
 
     #[test]
