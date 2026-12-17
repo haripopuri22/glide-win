@@ -47,7 +47,7 @@ mod tests {
     #[test]
     fn version_line_says_the_app_is_unofficial() {
         let line = version_line();
-        assert!(line.starts_with("glide 0.0.1"));
+        assert!(line.starts_with(&format!("glide {}", env!("CARGO_PKG_VERSION"))));
         assert!(line.contains("unofficial"));
         assert!(line.contains(freefall_windows::CLIENT_NAME));
     }
