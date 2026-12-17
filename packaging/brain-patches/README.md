@@ -5,6 +5,13 @@ contributors) from https://github.com/walidboulanouar/freefall at the
 commit pinned in Cargo.toml, with these patches applied in name order by
 `packaging/bundle-brain.ps1`:
 
+- `focus-report-wait.patch`: a keyboard line (typed text with a space,
+  Return) that would ask only because nothing names the focused element
+  waits up to 2.5 s for the client's focus report and is judged again with
+  it. The brain judges a line when it plans it, usually right after the
+  `open` or click that moved focus, before a report of the new focus can
+  count; glide's client reports focus with each frame. A focused element
+  with a risky name (Send, Delete) still asks.
 - `open-on-windows.patch`: the planner prompt offers `open "Name"` on
   Windows, as upstream does on macOS, and says to use it rather than Start,
   Run or alt+tab; the Background refusal points to it too. Upstream's
