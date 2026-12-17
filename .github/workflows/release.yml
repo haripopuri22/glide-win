@@ -40,4 +40,4 @@ jobs:
           gh release create $env:TAG
           packaging/out/glide-windows-x64.zip packaging/out/SHA256SUMS
           --generate-notes
-          --title "glide $env:TAG (early; unofficial Windows app for Freefall)"
+          --title "glide $env:TAG (unofficial Windows app for Freefall)"
