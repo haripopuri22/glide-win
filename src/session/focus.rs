@@ -5,9 +5,14 @@
 //! focused element; upstream's Windows client reports none, so with the
 //! full screen shared (no element table) every "type hello world" asked.
 //! glide reports the focused element's role and name, the same names the
-//! element table uses; in Private mode only the bound app's. When the bound
-//! app is not in front (Background, while the user works elsewhere), the
-//! focus is that app's own: the window its keys go to.
+//! element table uses; in Private mode only the bound app's.
+//!
+//! In Background, glide types into the bound app's control under the task's
+//! last click (`background_typing`), not into the focused element, which is
+//! the user's while they work elsewhere. There the report is that control,
+//! and only when it is itself a text field: a window that draws its own
+//! controls (a browser page, a WPF form) cannot say which of them has focus,
+//! so it is not reported and the gate asks.
 
 use freefall_client_core::Focus;
 
@@ -27,6 +32,12 @@ fn role_of(control_type: i32, writable: bool, password: bool) -> &'static str {
     }
 }
 
+/// Whether the control Background types into may be reported: a text field
+/// takes a space as text, any other role might press something.
+fn reports_as_typing_target(role: &str) -> bool {
+    matches!(role, "field" | "secure field")
+}
+
 fn reported(role: &str, name: &str) -> Focus {
     Focus {
         role: role.into(),
@@ -35,25 +46,20 @@ fn reported(role: &str, name: &str) -> Focus {
 }
 
 #[cfg(windows)]
-pub use windows_impl::focused;
+pub use windows_impl::{clicked_control, focused};
 
 #[cfg(windows)]
 mod windows_impl {
     use freefall_client_core::Focus;
     use freefall_client_core::privacy::TargetBinding;
-    use freefall_windows::win::probe;
-    use freefall_windows::winlist;
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
     use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, IUIAutomationElement};
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GUITHREADINFO, GetGUIThreadInfo, GetWindowThreadProcessId,
-    };
 
+    use super::super::background_typing::control_at;
     use super::super::editable_documents::writable;
 
-    /// The focused element, or None when nothing is focused or it cannot be
-    /// read. In Private mode it is the bound app's: the focused element if
-    /// that app is in front, else the window its keys go to.
+    /// The focused element, or None when nothing is focused, it cannot be
+    /// read, or in Private mode it is not the bound app's.
     pub fn focused(target: Option<TargetBinding>) -> Option<Focus> {
         // SAFETY: COM calls on this thread, where upstream's UIA backend
         // already runs; plain property reads of the focused element.
@@ -62,39 +68,31 @@ mod windows_impl {
                 CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
             let element = uia.GetFocusedElement().ok()?;
             let pid = element.CurrentProcessId().ok()? as u32;
-            let element = match target {
-                Some(target) if target.pid != pid => app_focus(&uia, target)?,
-                _ => element,
-            };
+            if target.is_some_and(|t| t.pid != pid) {
+                return None;
+            }
             describe(&element)
         }
     }
 
-    /// The bound app's window that takes keys, as upstream's Background
-    /// input picks it: its input thread's focus window, else the caret's,
-    /// else the active one, else its topmost window.
-    fn app_focus(uia: &IUIAutomation, target: TargetBinding) -> Option<IUIAutomationElement> {
-        let top = winlist::paint_order(&probe::windows(), target).last()?.0;
-        // A Store app's input thread is its CoreWindow's, not the frame host's.
-        let top = probe::owner_of(probe::hwnd(top)).1;
-        // SAFETY: plain queries on a window of the bound app.
-        unsafe {
-            let thread = GetWindowThreadProcessId(probe::hwnd(top), None);
-            let mut gui = GUITHREADINFO {
-                cbSize: size_of::<GUITHREADINFO>() as u32,
-                ..Default::default()
-            };
-            let candidates = if GetGUIThreadInfo(thread, &mut gui).is_ok() {
-                [gui.hwndFocus, gui.hwndCaret, gui.hwndActive].map(|h| h.0 as isize)
-            } else {
-                [0; 3]
-            };
-            let keys_go_to = probe::hwnd(winlist::first_window(&candidates, top));
-            if probe::pid_of(keys_go_to) != target.pid {
-                return None;
-            }
-            uia.ElementFromHandle(keys_go_to).ok()
-        }
+    /// In Background: the bound app's control under the task's last click,
+    /// where its typing goes, when that control is a text field. Before any
+    /// click, the focused element as `focused` reads it.
+    pub fn clicked_control(
+        target: Option<TargetBinding>,
+        clicked: Option<(f64, f64)>,
+    ) -> Option<Focus> {
+        let (Some(target), Some(at)) = (target, clicked) else {
+            return focused(target);
+        };
+        let (control, _) = control_at(target, at).ok()?;
+        // SAFETY: COM calls on this thread, as in `focused`.
+        let focus = unsafe {
+            let uia: IUIAutomation =
+                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+            describe(&uia.ElementFromHandle(control).ok()?)?
+        };
+        super::reports_as_typing_target(&focus.role).then_some(focus)
     }
 
     fn describe(element: &IUIAutomationElement) -> Option<Focus> {
@@ -116,6 +114,15 @@ mod windows_impl {
 mod tests {
     use super::*;
     use freefall_windows::uia::control;
+
+    #[test]
+    fn background_reports_only_a_text_field_it_types_into() {
+        assert!(reports_as_typing_target("field"));
+        assert!(reports_as_typing_target("secure field"));
+        for other in ["window", "pane", "document", "button", "link"] {
+            assert!(!reports_as_typing_target(other), "{other}");
+        }
+    }
 
     #[test]
     fn roles_are_the_element_table_s() {
