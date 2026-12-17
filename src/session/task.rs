@@ -274,9 +274,12 @@ impl Printed {
     }
 
     fn print_new<T: Transport>(&mut self, client: &Client<T>, output: &mut impl FnMut(String)) {
-        if self.with_commands {
-            for line in &client.received[self.received..] {
+        for line in &client.received[self.received..] {
+            if self.with_commands {
                 output(line.clone());
+            }
+            if let Some(summary) = done_summary(line) {
+                output(format!("done: {summary}"));
             }
         }
         for result in &client.results[self.results..] {
@@ -296,6 +299,15 @@ impl Printed {
         self.log = client.log.len();
         self.received = client.received.len();
     }
+}
+
+/// What the brain said it did, from a received `done "summary"` line: for
+/// a question, the answer. The client runs `done` without showing it.
+fn done_summary(received: &str) -> Option<&str> {
+    let (_, line) = received.split_once(": ")?;
+    let quoted = line.trim().strip_prefix("done ")?.trim();
+    let text = quoted.strip_prefix('"')?.strip_suffix('"')?;
+    (!text.trim().is_empty()).then_some(text)
 }
 
 /// A stop by the user, and the keys let go.
@@ -464,6 +476,16 @@ mod tests {
             lines.first().map(String::as_str),
             Some("heard: open notepad")
         );
+    }
+
+    #[test]
+    fn the_done_summary_is_shown_as_the_answer() {
+        assert_eq!(
+            done_summary(r#"c_1: done "The device name is PC-7.""#),
+            Some("The device name is PC-7.")
+        );
+        assert_eq!(done_summary(r#"c_2: say "hi""#), None);
+        assert_eq!(done_summary(r#"c_3: done """#), None);
     }
 
     #[test]

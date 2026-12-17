@@ -45,10 +45,17 @@ impl<T: Transport> Transport for Confirming<T> {
             return Ok(incoming);
         };
         let Some(request) = confirm_request(text) else {
+            trace_verdict(text);
             return Ok(incoming);
         };
         let approved = (self.ask)(&request.summary, request.countdown);
         self.asked.store(true, Ordering::SeqCst);
+        if std::env::var_os("GLIDE_TRACE").is_some() {
+            eprintln!(
+                "confirm {}: {} -> approved={approved}",
+                request.id, request.summary
+            );
+        }
         let reply = json!({
             "type": "confirm.reply",
             "ts": 0,
@@ -56,6 +63,29 @@ impl<T: Transport> Transport for Confirming<T> {
         });
         self.inner.send_text(reply.to_string())?;
         Ok(None)
+    }
+}
+
+/// With `GLIDE_TRACE=1`, the brain's reasons the client does not keep:
+/// each safety verdict and task update, as sent.
+fn trace_verdict(text: &str) {
+    if std::env::var_os("GLIDE_TRACE").is_none() {
+        return;
+    }
+    let Ok(message) = serde_json::from_str::<Value>(text) else {
+        return;
+    };
+    let kind = message
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if matches!(kind, "computer.safety.finished" | "task.updated" | "error") {
+        let data = message
+            .get("data")
+            .map(Value::to_string)
+            .unwrap_or_default();
+        let shown: String = data.chars().take(400).collect();
+        eprintln!("brain {kind}: {shown}");
     }
 }
 
