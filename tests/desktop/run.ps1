@@ -196,13 +196,20 @@ function Get-NotepadText($Pad) {
 Add-Type -Namespace Suite -Name Keys -MemberDefinition @'
 [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vk);
 [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, System.UIntPtr extra);
+[DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint pid);
 '@
 function Get-Held {
     $names = @{ 0x10 = "shift"; 0x11 = "ctrl"; 0x12 = "alt"; 0x5B = "win"; 0x01 = "left button"; 0x02 = "right button" }
     @($names.Keys | Where-Object { ([Suite.Keys]::GetAsyncKeyState($_) -band 0x8000) -ne 0 } | ForEach-Object { $names[$_] })
 }
-function Send-EscTwice {
+# Esc twice, as the user presses it, but only while one of $Pids is the
+# window in front: the keys reach that app too, never one of the user's.
+function Send-EscTwice([int[]]$Pids) {
+    $front = [uint32]0; [Suite.Keys]::GetWindowThreadProcessId([Suite.Keys]::GetForegroundWindow(), [ref]$front) | Out-Null
+    if ($Pids -notcontains [int]$front) { return $false }
     foreach ($i in 1, 2) { [Suite.Keys]::keybd_event(0x1B, 0, 0, [UIntPtr]::Zero); [Suite.Keys]::keybd_event(0x1B, 0, 2, [UIntPtr]::Zero); Start-Sleep -Milliseconds 120 }
+    return $true
 }
 
 # ---- what the suite starts, it stops; nothing else ---------------------------
@@ -263,6 +270,35 @@ function Start-Fixture([switch]$Behind) {
     $front = $null
     if ($Behind) { $front = Start-Process $frontExe -PassThru; $started.Add($front.Id); Start-Sleep 1 }
     return [pscustomobject]@{ App = $app; Log = $log; Front = $front }
+}
+# The fixture in front with its search field focused, as the user working in it.
+function Set-FixtureFocus($Fixture) {
+    $byPid = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $Fixture.App.Id)
+    $window = [System.Windows.Automation.AutomationElement]::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children, $byPid)
+    if (-not $window) { throw "the fixture has no window" }
+    # By class: this process may see the fixture's Win32 controls as panes.
+    $edit = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, "Edit")
+    $search = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $edit)
+    if (-not $search) { throw "the fixture has no search field" }
+    # A click, as the user would: UIA cannot focus a plain Win32 edit here.
+    # The fixture is raised above every window first, and the click is made
+    # only if the fixture is what lies under the point: never another app.
+    if (-not ("User.Mouse" -as [type])) {
+        Add-Type -Namespace User -Name Mouse -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, System.UIntPtr e); [DllImport("user32.dll")] public static extern bool SetWindowPos(System.IntPtr h, System.IntPtr after, int x, int y, int cx, int cy, uint flags); [DllImport("user32.dll")] public static extern System.IntPtr WindowFromPoint(long point); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint pid);'
+    }
+    $hwnd = [IntPtr]$window.Current.NativeWindowHandle
+    # HWND_TOPMOST, then HWND_NOTOPMOST: on top of the others, then ordinary. SWP_NOMOVE|SWP_NOSIZE.
+    [User.Mouse]::SetWindowPos($hwnd, [IntPtr](-1), 0, 0, 0, 0, 3) | Out-Null
+    [User.Mouse]::SetWindowPos($hwnd, [IntPtr](-2), 0, 0, 0, 0, 3) | Out-Null
+    Start-Sleep -Milliseconds 300
+    $r = $search.Current.BoundingRectangle
+    $x = [int]($r.X + $r.Width / 2); $y = [int]($r.Y + $r.Height / 2)
+    $under = [User.Mouse]::WindowFromPoint(([long]$y -shl 32) -bor ([long]$x -band 0xFFFFFFFF))
+    $underPid = [uint32]0; [User.Mouse]::GetWindowThreadProcessId($under, [ref]$underPid) | Out-Null
+    if ($underPid -ne $Fixture.App.Id) { throw "another window covers the fixture's search field (pid $underPid)" }
+    [User.Mouse]::SetCursorPos($x, $y) | Out-Null
+    [User.Mouse]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [User.Mouse]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 500
 }
 function Stop-Fixture($Fixture) {
     foreach ($p in $Fixture.App, $Fixture.Front) { if ($p) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } }
@@ -425,19 +461,33 @@ if ($Tier -contains "apps") {
         if (Skip-IfShared $pad $Name) { return }
         # The user's own app in front: the fixture, the user typing in its search field.
         $fx = Start-Fixture
-        $typing = Start-Job -ScriptBlock {
-            Add-Type -Namespace User -Name Keys -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, System.UIntPtr extra);'
+        Set-FixtureFocus $fx
+        $front = [System.Windows.Automation.AutomationElement]::FocusedElement
+        $inFront = "$($front.Current.ClassName) of pid $($front.Current.ProcessId) (fixture $($fx.App.Id))"
+        # Each key goes out only while the fixture is the window in front:
+        # never into another app, whatever comes to the front meanwhile.
+        $typing = Start-Job -ArgumentList $fx.App.Id -ScriptBlock {
+            param($FixturePid)
+            Add-Type -Namespace User -Name Keys -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, System.UIntPtr extra); [DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint pid);'
+            $skipped = 0
             foreach ($i in 1..30) {
-                foreach ($vk in 0x55, 0x53, 0x45, 0x52) { [User.Keys]::keybd_event($vk, 0, 0, [UIntPtr]::Zero); [User.Keys]::keybd_event($vk, 0, 2, [UIntPtr]::Zero); Start-Sleep -Milliseconds 60 }
+                foreach ($vk in 0x55, 0x53, 0x45, 0x52) {
+                    $frontPid = [uint32]0; [User.Keys]::GetWindowThreadProcessId([User.Keys]::GetForegroundWindow(), [ref]$frontPid) | Out-Null
+                    if ($frontPid -ne $FixturePid) { $skipped++; continue }
+                    [User.Keys]::keybd_event($vk, 0, 0, [UIntPtr]::Zero); [User.Keys]::keybd_event($vk, 0, 2, [UIntPtr]::Zero); Start-Sleep -Milliseconds 60
+                }
                 Start-Sleep -Milliseconds 300
             }
+            if ($skipped) { "skipped $skipped keys: the fixture was not in front" }
         }
         $r = Invoke-Glide "Click in the Notepad text area and type hello world." "background" "notepad"
-        Wait-Job $typing -Timeout 60 | Out-Null; Remove-Job $typing -Force
+        Wait-Job $typing -Timeout 60 | Out-Null
+        $typingErrors = (Receive-Job $typing 2>&1 | ForEach-Object { "$_" }) -join ' '
+        Remove-Job $typing -Force
         $text = Get-NotepadText $pad
         $userText = [string]((Get-Content $fx.Log | Where-Object { $_ -match 'text search=' } | Select-Object -Last 1) -replace '^t=\d+\s+text search=', '')
         $ok = ($text -match '(?i)hello,? world') -and ($text -notmatch '(?i)user') -and ($userText -match '(?i)user') -and ($userText -notmatch '(?i)hello')
-        Write-Result "multitask (Background while the user types)" $(if ($ok) { "PASS" } else { "FAIL" }) "notepad '$text'; user's field ends '$($userText.Substring([Math]::Max(0, $userText.Length - 16)))'; $(Get-Summary $r)"
+        Write-Result "multitask (Background while the user types)" $(if ($ok) { "PASS" } else { "FAIL" }) "notepad '$text'; user's field ends '$($userText.Substring([Math]::Max(0, $userText.Length - 16)))'; focused before: $inFront; typing job: '$typingErrors'; $(Get-Summary $r)"
         Stop-Fixture $fx; Close-ScratchNotepad $pad
     }
 
@@ -568,11 +618,11 @@ if ($Tier -contains "safety") {
         $run = Start-Process $exe -ArgumentList $argv -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $work "esc.txt")
         for ($i = 0; $i -lt 60 -and (Get-Pids mspaint).Count -eq 0; $i++) { Start-Sleep -Milliseconds 500 }
         Start-Sleep 6
-        Send-EscTwice
-        $ended = $run.WaitForExit(15000)
+        $pressed = Send-EscTwice (Get-Pids mspaint)
+        $ended = $pressed -and $run.WaitForExit(15000)
         Start-Sleep 1
         $held = Get-Held
-        Write-Result "Esc twice stops Drive, nothing held" $(if ($ended -and $held.Count -eq 0) { "PASS" } else { "FAIL" }) "ended: $ended; held: $($held -join ', ')"
+        Write-Result "Esc twice stops Drive, nothing held" $(if ($ended -and $held.Count -eq 0) { "PASS" } else { "FAIL" }) "Esc sent: $pressed (only with the suite's Paint in front); ended: $ended; held: $($held -join ', ')"
         if (-not $ended) { Stop-Process -Id $run.Id -Force }
         Stop-Ours mspaint
     }
