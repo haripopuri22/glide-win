@@ -10,13 +10,16 @@ Freefall's brain (Python) already runs on Windows, and its repository has a
 Windows client for the command line. What Windows lacks is the desktop app the
 Mac has. glide-win builds that app on top of Freefall instead of forking it:
 
-- **The brain** is Freefall's, unchanged. glide-win starts it and talks to it
-  over the loopback WebSocket, like the Mac app does.
+- **The brain** is Freefall's, with three small patches for Windows
+  ([packaging/brain-patches](packaging/brain-patches/README.md)). glide-win
+  starts it and talks to it over the loopback WebSocket, like the Mac app does.
 - **Capture, accessibility, input, Esc twice** come from Freefall's
   `freefall-windows` crate, pinned to one upstream commit in `Cargo.toml`.
 - **glide-win adds** the tray app, typed and spoken tasks (hold Ctrl+Space),
-  a marker where glide is about to act, a switch that lets Claude Code and
-  other MCP clients work through glide, and a one-line installer.
+  Drive across several apps, multitasking in Background, a marker where glide
+  is about to act, a switch that lets Claude Code and other MCP clients work
+  through glide, a one-line installer, and a regression suite that runs on a
+  real Windows desktop.
 
 ## Install
 
@@ -41,7 +44,15 @@ bundled brain.
 - **Type a task:** left-click the icon. Pick a mode: **Dry run** shows what
   glide would do; **Guide** explains and points, never acts; **Background**
   clicks and types inside one app, named in the App box (for example
-  `notepad`). Naming an app also shares only that app's windows.
+  `notepad`), while you keep working in another; **Drive** uses your real
+  mouse and keyboard, across as many apps as the task needs ("open
+  Calculator, work out 125 plus 375, then type the answer into Notepad").
+  Naming an app also shares only that app's windows.
+- **Drive asks first:** the first time, a box asks whether glide may use your
+  mouse and keyboard. During a task, keep your hands off them. glide asks
+  again before a step that closes an app, sends or deletes; no answer in time
+  means no. With the whole screen shared, it never types into a terminal or
+  into a launcher that runs what is typed (Run, Start search, File Explorer).
 - **Say a task:** hold **Ctrl+Space**, talk, let go. The popover shows what the
   brain heard and what it does, with the same mode and app.
 - **Pick the model:** right-click the icon, **Model**. A model is offered when
@@ -55,9 +66,9 @@ bundled brain.
   glide** in the tray menu, then `claude mcp add glide -- "<glide folder>\glide.exe" mcp`.
   Claude Code gets Freefall's MCP tools (observe, run_task, act, ...) through
   glide, starting in dry run.
+- **Open and close apps by name:** "open Weather", "close Calculator". glide
+  opens desktop and Store apps, and Settings pages by name ("About your PC").
 - **Stop:** Esc twice stops everything; **Quit glide** stops the brain too.
-- **Not yet:** Drive mode (the real mouse and keyboard) is built but held back
-  until its safety checks pass on a real Windows desktop.
 
 The brain's log is `%LOCALAPPDATA%\glide\logs\brain.log`; the menu opens it.
 
@@ -66,6 +77,7 @@ From a terminal:
 ```powershell
 glide brain [--model openai:gpt-6-luna]        # prints the brain's URL; Ctrl+C stops it
 glide --brain ws://127.0.0.1:PORT/v1/session --text "Type Hello" --private notepad --mode background
+glide --brain ws://127.0.0.1:PORT/v1/session --text "Open Calculator" --mode drive --drive-consent
 glide talk --record 5 --brain ws://127.0.0.1:PORT/v1/session   # or --wav FILE.wav
 glide mic                                      # check the microphone
 glide app --brain ws://127.0.0.1:PORT/v1/session   # stay connected for other agents
@@ -81,15 +93,33 @@ glide --version
 4. [x] Tray app: icon, popover to type a task, model, mode and target app
 5. [x] Hold-to-talk voice (Ctrl+Space)
 6. [x] Marker overlay where glide acts
-   - [ ] Drive mode with consent: built ([#16](https://github.com/haripopuri22/glide-win/pull/16)),
-         waiting for its safety checks on a real desktop
+   - [x] Drive mode with consent, across several apps
+         ([#16](https://github.com/haripopuri22/glide-win/pull/16))
 7. [x] Claude Code and other agents through MCP (`glide app`, `glide mcp`,
        the tray switch)
-8. [ ] One-line installer and first release (installer done; release next)
+8. [x] One-line installer and first release (0.1.0)
 9. [ ] Speed: patches to the bundled brain, measured against Freefall's
        own benchmarks
 
 Each step lands as its own small pull request.
+
+## Testing on a real desktop
+
+`tests/desktop/run.ps1` is glide's regression suite: every request is spoken
+(Windows' own voice), and the results come from the apps themselves. It holds
+glide to Freefall's own live benchmark (its fixture scenarios, rebuilt as a
+Windows app in `examples/glide_fixture.rs`) and goes beyond it with real
+Windows apps (open, precise clicks, close by name, typing in Notepad, several
+apps in one task, multitask), safety cases (Esc twice, "No" keeps the app, dry
+run and Guide change nothing, no typing into a terminal, a password never
+leaves the PC) and more apps (Clock, Paint, Character Map, File Explorer, Edge,
+Settings, Weather). It drives your real mouse and keyboard, needs a model key,
+and touches only windows it opened itself.
+
+```powershell
+cargo build --release --examples
+powershell -NoProfile -File tests\desktop\run.ps1 -Glide <folder with glide.exe> -Tier fixture,apps,safety,others
+```
 
 ## Build
 
