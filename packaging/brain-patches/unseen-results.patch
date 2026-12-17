@@ -1,6 +1,6 @@
 --- a/src/freefall/brain/loop.py	2026-12-17 14:32:33.689466000 +0530
-+++ b/src/freefall/brain/loop.py	2026-12-17 14:34:21.578298800 +0530
-@@ -120,6 +120,20 @@
++++ b/src/freefall/brain/loop.py	2026-12-17 18:18:28.525750500 +0530
+@@ -120,6 +120,29 @@
      return cmd.verb == "hold" and cmd.args.get("key") != "mouse"
  
  
@@ -18,14 +18,24 @@
 +    return task.rstrip().endswith("?") or bool(_ANSWER_WORDS.search(task))
 +
 +
++# A copy leaves nothing on screen: the early step_done finish judged "copy
++# the Omega sign" done once the sign showed, before Copy was clicked.
++_COPY_WORDS = re.compile(r"\b(copy|copies|clipboard)\b", re.IGNORECASE)
++
++
++def copies_to_clipboard(task: str) -> bool:
++    return bool(_COPY_WORDS.search(task))
++
++
  @dataclass
  class BrainConfig:
      max_turns: int = 6
-@@ -2188,6 +2202,7 @@
+@@ -2188,6 +2211,8 @@
                  and self.cfg.early_done_threshold is not None
                  and self.decider is not None
                  and not self.cfg.dry_run
 +                and not (asks_for_answer(self.task) and not self.said)
++                and not copies_to_clipboard(self.task)
              ):
                  # Overlap: the planner starts on the same frame while step_done
                  # judges it; the planner's commands wait for the answer.

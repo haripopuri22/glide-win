@@ -19,10 +19,11 @@ commit pinned in Cargo.toml, with these patches applied in name order by
   glide's client opens apps by name (`src/session/open_app.rs`). Without
   it the model opened apps through Win+R and Start search, which ask for
   a confirmation and type into Windows' own search.
-- `answer-before-done.patch`: a task that asks to be told something
-  ("tell me this PC's name", "what's the temperature") is not finished
-  early, before the planner's next turn, until a `say` line ran. Upstream
-  ends a task as soon as its step_done check sees the goal on screen, which
-  for a question means the answer is showing but was never said.
+- `unseen-results.patch`: a task whose result does not show on screen is
+  not finished early, before the planner's next turn. A question ("tell me
+  this PC's name") waits until a `say` line ran; a copy ("copy the Omega
+  sign") waits for the planner's own `done`. Upstream ends a task as soon
+  as its step_done check sees the goal on screen: for a question the answer
+  is showing but was never said, and a copy cannot be seen at all.
 
 Everything else is upstream's code as it was.
