@@ -7,16 +7,17 @@ use std::time::Duration;
 
 use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ,
-    RRF_RT_REG_SZ, RegGetValueW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_NOEXPAND, RRF_RT_REG_DWORD,
+    RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegGetValueW,
 };
 use windows::core::HSTRING;
 
-use super::{Facts, KeyPlace, key_names};
+use super::{Facts, KeyPlace, TalkKey, key_names};
 use crate::brain::announced_port;
 use crate::model::{FreefallConfig, has_key_in_environment};
 use crate::run_brain::{announce_file, find_python, python_candidates};
 use crate::settings::{Settings, settings_file};
+use crate::tray::talk_key;
 
 const SYSTEM_ENVIRONMENT: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
 const CONSENT_STORE: &str =
@@ -24,7 +25,8 @@ const CONSENT_STORE: &str =
 const TRAY_ANSWERS_WITHIN: Duration = Duration::from_millis(300);
 
 pub fn gather() -> Facts {
-    let tray_port = running_tray();
+    let tray_running = tray_running();
+    let for_the_tray = |name: &str| key_place(name) == KeyPlace::ForTheTray;
     Facts {
         windows_build: windows_build(),
         brain: find_python(&python_candidates(), Path::is_file),
@@ -33,11 +35,12 @@ pub fn gather() -> Facts {
             .map(|name| (name, key_place(name)))
             .collect(),
         picked_model: Settings::load(&settings_file()).model,
-        freefall_config: FreefallConfig::from_environment(),
+        freefall_config: FreefallConfig::seen_by(&for_the_tray),
         microphone_allowed: microphone_allowed(),
         microphone_found: microphone_found(),
-        talk_key_free: tray_port.is_none().then(talk_key_free),
-        tray_port,
+        brain_port: tray_running.then(answering_brain).flatten(),
+        talk_key: talk_key_state(tray_running),
+        tray_running,
         smart_app_control_on: smart_app_control_on(),
     }
 }
@@ -63,7 +66,8 @@ fn has_value(root: HKEY, key: &str, name: &str) -> bool {
             root,
             &HSTRING::from(key),
             &HSTRING::from(name),
-            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+            // NOEXPAND: an expandable value is sized as stored, unexpanded.
+            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND,
             None,
             None,
             Some(&mut bytes),
@@ -160,8 +164,43 @@ fn microphone_found() -> bool {
     }
 }
 
+/// Whether glide's tray runs in this sign-in session: its mutex exists.
+fn tray_running() -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_ACCESS_RIGHTS};
+    /// The standard right to wait on an object: enough to open it.
+    const SYNCHRONIZE: SYNCHRONIZATION_ACCESS_RIGHTS = SYNCHRONIZATION_ACCESS_RIGHTS(0x0010_0000);
+    // SAFETY: opened only to see that it exists, then closed.
+    unsafe {
+        match OpenMutexW(SYNCHRONIZE, false, &HSTRING::from(crate::tray::TRAY_MUTEX)) {
+            Ok(handle) => {
+                let _ = CloseHandle(handle);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+}
+
+/// Who has Ctrl+Space: what the running tray wrote down, or, with no tray,
+/// whether doctor can take the keys.
+fn talk_key_state(tray_running: bool) -> TalkKey {
+    if !tray_running {
+        return if talk_key_free() {
+            TalkKey::Free
+        } else {
+            TalkKey::Taken
+        };
+    }
+    match talk_key::recorded() {
+        Some(true) => TalkKey::HeldByGlide,
+        Some(false) => TalkKey::Taken,
+        None => TalkKey::Unknown,
+    }
+}
+
 /// The tray's brain port, when the tray announced one and it answers.
-fn running_tray() -> Option<u16> {
+fn answering_brain() -> Option<u16> {
     let port = announced_port(&announce_file())?;
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     TcpStream::connect_timeout(&address, TRAY_ANSWERS_WITHIN)

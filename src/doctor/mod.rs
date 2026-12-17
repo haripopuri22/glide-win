@@ -65,6 +65,19 @@ pub enum KeyPlace {
     ForTheTray,
 }
 
+/// Who has Ctrl+Space.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TalkKey {
+    HeldByGlide,
+    /// glide is not running, and the keys could be taken.
+    Free,
+    /// Another app has them: glide's tray could not take them, or, with no
+    /// tray running, doctor could not.
+    Taken,
+    /// The running tray did not say.
+    Unknown,
+}
+
 /// What doctor found on this computer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Facts {
@@ -76,10 +89,10 @@ pub struct Facts {
     /// Windows' privacy setting for desktop apps; None when not set at all.
     pub microphone_allowed: Option<bool>,
     pub microphone_found: bool,
-    /// The running tray's brain port.
-    pub tray_port: Option<u16>,
-    /// Whether Ctrl+Space could be taken; None while glide's tray holds it.
-    pub talk_key_free: Option<bool>,
+    pub tray_running: bool,
+    /// The running tray's brain port, when its brain answers.
+    pub brain_port: Option<u16>,
+    pub talk_key: TalkKey,
     pub smart_app_control_on: bool,
 }
 
@@ -104,10 +117,12 @@ pub fn key_names() -> Vec<&'static str> {
 }
 
 pub fn checks(facts: &Facts) -> Vec<Check> {
-    let mut found = vec![windows(facts), brain(facts), model(facts), voice(facts)];
+    let mut found = vec![windows(facts), brain(facts)];
+    found.extend(model(facts));
+    found.push(voice(facts));
     found.extend(microphone(facts));
     found.push(tray(facts));
-    found.extend(talk_key(facts));
+    found.push(talk_key(facts));
     found.extend(smart_app_control(facts));
     found
 }
@@ -136,49 +151,65 @@ fn brain(facts: &Facts) -> Check {
     }
 }
 
-fn model(facts: &Facts) -> Check {
+/// The model the tray will run, as `run_brain` chooses it: the model picked
+/// in glide if it is known and its key is set, else Freefall's own
+/// configuration, else the first model with a key. A pick the tray drops is
+/// said first.
+fn model(facts: &Facts) -> Vec<Check> {
     let tray_has = |name: &str| facts.key(name) == KeyPlace::ForTheTray;
-    let (model, how) = match facts.picked_model.as_deref() {
+    let picked = facts.picked_model.as_deref();
+    let usable = picked
+        .and_then(Model::find)
+        .filter(|model| model.can_run(&tray_has));
+    let mut found: Vec<Check> = picked
+        .filter(|_| usable.is_none())
+        .map(|spec| dropped_pick(facts, spec))
+        .into_iter()
+        .collect();
+    found.push(match usable {
+        Some(model) => Check::ok(format!(
+            "model: {} (picked in glide); its key is set",
+            model.name
+        )),
         None if facts.freefall_config.sets_planner => {
-            return Check::ok("model: chosen by Freefall's own configuration");
+            Check::ok("model: chosen by Freefall's own configuration")
         }
-        None => (Model::first_that_can_run(&tray_has), "the first with a key"),
-        Some(spec) => match Model::find(spec) {
-            Some(model) => (model, "picked in glide"),
-            None => return Check::ok(format!("model: {spec} (picked in glide)")),
-        },
-    };
-    if model.keys.is_empty() {
-        return match facts.picked_model {
-            Some(_) => Check::ok(format!("model: {} ({how})", model.name)),
-            None => Check::warn(
+        None => match Model::first_that_can_run(&tray_has) {
+            model if model.keys.is_empty() => Check::warn(
                 "model: no model key is set, so only the offline demo runs",
                 set_key_fix(VOICE_KEY),
             ),
-        };
-    }
-    if model.can_run(&tray_has) {
-        return Check::ok(format!("model: {} ({how}); its key is set", model.name));
-    }
-    missing_key(facts, model)
+            model => Check::ok(format!("model: {} (the first with a key)", model.name)),
+        },
+    });
+    found
 }
 
-/// The picked model's key is not where the tray can see it.
-fn missing_key(facts: &Facts, model: &Model) -> Check {
+/// Why the tray drops the model picked in glide.
+fn dropped_pick(facts: &Facts, spec: &str) -> Check {
+    let Some(model) = Model::find(spec) else {
+        return Check::warn(
+            format!("model: the picked model {spec:?} is unknown to this glide, so it is ignored"),
+            "pick a model again: right-click glide's tray icon, Model",
+        );
+    };
     let key = model.keys[0];
     let in_terminal = model
         .keys
         .iter()
         .any(|k| facts.key(k) == KeyPlace::ThisTerminalOnly);
-    let what = if in_terminal {
-        format!(
-            "model: {}: {key} is set only in this terminal; glide's tray cannot see it",
-            model.name
-        )
+    let where_set = if in_terminal {
+        "is set only in this terminal, where glide's tray cannot see it"
     } else {
-        format!("model: {}: {key} is not set", model.name)
+        "is not set"
     };
-    Check::fail(what, set_key_fix(key))
+    Check::warn(
+        format!(
+            "model: {} is picked, but {key} {where_set}, so glide uses another model",
+            model.name
+        ),
+        set_key_fix(key),
+    )
 }
 
 fn voice(facts: &Facts) -> Check {
@@ -227,25 +258,35 @@ fn microphone(facts: &Facts) -> Vec<Check> {
 }
 
 fn tray(facts: &Facts) -> Check {
-    match facts.tray_port {
-        Some(port) => Check::ok(format!(
+    match (facts.tray_running, facts.brain_port) {
+        (true, Some(port)) => Check::ok(format!(
             "glide is running (its brain listens on port {port})"
         )),
-        None => Check::warn(
+        (true, None) => Check::warn(
+            "glide is running, but its brain is not answering",
+            "wait a few seconds and run doctor again; if it stays, read \
+             %LOCALAPPDATA%\\glide\\logs\\brain.log, or quit glide and start it again",
+        ),
+        (false, _) => Check::warn(
             "glide is not running",
             "start glide from the Start menu: it lives in the tray, by the clock",
         ),
     }
 }
 
-fn talk_key(facts: &Facts) -> Option<Check> {
-    match facts.talk_key_free {
-        None => Some(Check::ok("talk key: glide holds Ctrl+Space")),
-        Some(true) => Some(Check::ok("talk key: Ctrl+Space is free for glide")),
-        Some(false) => Some(Check::fail(
-            "talk key: another app already uses Ctrl+Space",
-            "free Ctrl+Space in that app (keyboard or input-method switchers often take it)",
-        )),
+fn talk_key(facts: &Facts) -> Check {
+    match facts.talk_key {
+        TalkKey::HeldByGlide => Check::ok("talk key: glide holds Ctrl+Space"),
+        TalkKey::Free => Check::ok("talk key: Ctrl+Space is free for glide"),
+        TalkKey::Taken => Check::fail(
+            "talk key: another app already uses Ctrl+Space, so hold-to-talk is off",
+            "free Ctrl+Space in that app (keyboard or input-method switchers often take it), \
+             then quit glide and start it again",
+        ),
+        TalkKey::Unknown => Check::warn(
+            "talk key: cannot tell whether glide got Ctrl+Space",
+            "quit glide from its tray menu and start it again",
+        ),
     }
 }
 
@@ -313,8 +354,9 @@ mod tests {
             freefall_config: FreefallConfig::default(),
             microphone_allowed: Some(true),
             microphone_found: true,
-            tray_port: Some(8771),
-            talk_key_free: None,
+            tray_running: true,
+            brain_port: Some(8771),
+            talk_key: TalkKey::HeldByGlide,
             smart_app_control_on: false,
         }
     }
@@ -356,18 +398,28 @@ mod tests {
     }
 
     #[test]
-    fn a_picked_model_without_its_key_fails() {
+    fn a_pick_the_tray_drops_is_said_with_the_model_it_runs_instead() {
         let facts = Facts {
             picked_model: Some("anthropic:claude-haiku-5-5".into()),
             ..healthy()
         };
-        let model = &checks(&facts)[2];
-        assert_eq!(model.status, Status::Fail);
+        let found = checks(&facts);
+        assert_eq!(found[2].status, Status::Warn);
         assert!(
-            model.what.contains("ANTHROPIC_API_KEY is not set"),
-            "{model:?}"
+            found[2].what.contains("ANTHROPIC_API_KEY is not set"),
+            "{:?}",
+            found[2]
         );
-        assert_eq!(exit_code(&checks(&facts)), 1);
+        assert!(
+            found[3].what.contains("OpenAI GPT-6 Luna"),
+            "{:?}",
+            found[3]
+        );
+        let unknown = Facts {
+            picked_model: Some("openai:gpt-5-typo".into()),
+            ..healthy()
+        };
+        assert!(checks(&unknown)[2].what.contains("unknown to this glide"));
     }
 
     #[test]
@@ -400,14 +452,27 @@ mod tests {
     #[test]
     fn a_taken_talk_key_and_old_windows_fail() {
         let facts = Facts {
-            tray_port: None,
-            talk_key_free: Some(false),
+            talk_key: TalkKey::Taken,
             windows_build: Some(18363),
             ..healthy()
         };
         let found = statuses(&facts);
         assert_eq!(found.iter().filter(|s| **s == Status::Fail).count(), 2);
-        assert!(found.contains(&Status::Warn), "glide is not running");
+    }
+
+    #[test]
+    fn a_tray_whose_brain_does_not_answer_is_not_blamed_on_the_talk_key() {
+        let facts = Facts {
+            brain_port: None,
+            ..healthy()
+        };
+        let found = checks(&facts);
+        assert!(
+            found
+                .iter()
+                .any(|c| c.what.contains("brain is not answering"))
+        );
+        assert_eq!(exit_code(&found), 0);
     }
 
     #[test]

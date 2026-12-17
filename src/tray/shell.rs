@@ -109,11 +109,14 @@ pub fn run() -> i32 {
     }
 }
 
+/// The tray's mutex in this sign-in session; `glide doctor` looks for it.
+pub const TRAY_MUTEX: &str = "Local\\glide.tray";
+
 /// A named mutex for this sign-in session: only one tray, so only one brain.
 /// Windows releases it when this process ends, however it ends.
 fn claim_single_instance() -> Option<HANDLE> {
     // SAFETY: a named mutex in this session's namespace, owned by this process.
-    let mutex = unsafe { CreateMutexW(None, true, w!("Local\\glide.tray")) }.ok()?;
+    let mutex = unsafe { CreateMutexW(None, true, &HSTRING::from(TRAY_MUTEX)) }.ok()?;
     // SAFETY: read right after the call that set it.
     let already_running = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
     (!already_running).then_some(mutex)
@@ -126,7 +129,9 @@ fn open() -> Result<(), String> {
     let models = run_brain::brain_models(None);
     let model = models.planner.as_deref().and_then(Model::find);
     let brain_result = start_brain_in_background(window, models);
-    let talk_line = match talk_key::register(window) {
+    let registered = talk_key::register(window);
+    talk_key::record(registered.is_ok());
+    let talk_line = match registered {
         Ok(()) => format!("Hold {KEYS} to talk"),
         Err(why) => why,
     };
