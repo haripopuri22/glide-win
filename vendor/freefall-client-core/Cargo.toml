@@ -15,4 +15,5 @@ publish = false
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
+jpeg-decoder = { version = "0.3", default-features = false }
 freefall-protocol = { git = "https://github.com/walidboulanouar/freefall", rev = "2c67a77efcbe2b9241bc88e3819b78595f016530" }

@@ -85,6 +85,8 @@ pub struct Client<T: Transport> {
     pub said: Vec<String>,
     /// Every command the brain sent, as `cmd_id: line`, in order.
     pub received: Vec<String>,
+    /// glide-win: where each frame changed (`changed_rect`).
+    changes: crate::change::ChangeTracker,
     pub labels: Vec<String>,
     pub results: Vec<CommandResult>,
 }
@@ -115,6 +117,7 @@ impl<T: Transport> Client<T> {
             log: Vec::new(),
             said: Vec::new(),
             received: Vec::new(),
+            changes: Default::default(),
             labels: Vec::new(),
             results: Vec::new(),
         }
@@ -229,7 +232,7 @@ impl<T: Transport> Client<T> {
             height: frame.height,
             display,
             scale: frame.width as f64 / plan.region[2],
-            changed_rect: None,
+            changed_rect: self.changes.observe(&frame.jpeg, frame.width, frame.height),
             region: private.then_some(plan.region),
             windows: plan.windows,
             captured: Some(captured),

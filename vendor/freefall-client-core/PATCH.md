@@ -2,7 +2,7 @@
 
 Freefall's `freefall-client-core` (MIT, Copyright (c) 2026 Freefall
 contributors), from https://github.com/walidboulanouar/freefall at rev
-2c67a77efcbe2b9241bc88e3819b78595f016530, `clients/core`, with two changes:
+2c67a77efcbe2b9241bc88e3819b78595f016530, `clients/core`, with three changes:
 
 - `src/session.rs`: `Opener` and `Client::set_opener`. Upstream answers
   `open "Name"` with "this client cannot open apps or folders yet" in every
@@ -11,6 +11,11 @@ contributors), from https://github.com/walidboulanouar/freefall at rev
   dry-run plan are unchanged.
 - `src/session.rs`: `Client::received`, every command line the brain sent,
   so glide can show what it was asked to do (`GLIDE_TRACE=1`).
+- `src/change.rs` and `capture_once`: each frame's `changed_rect`, the
+  largest patch that changed since the last frame (decoded at an eighth of
+  its size; adds the `jpeg-decoder` crate). Upstream sends none, so the brain takes every
+  change for a large one and asks its model whether the plan went stale:
+  on a screen with a ticking clock or a busy terminal, every plan stopped.
 
 Everything else is upstream's code as it was. `Cargo.toml` spells out the
 workspace values it inherited. glide-win builds against this copy through
