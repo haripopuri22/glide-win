@@ -154,7 +154,7 @@
     Say ""
     Say "glide is installed in $Dir"
     if ($env:GLIDE_NO_OPEN) {
-        Say "  - Start it with $Tray; its icon goes in the tray, by the clock."
+        Say "  - Start it:  & `"$Tray`"   (its icon goes in the tray, by the clock)"
     } else {
         Say "  - Its icon is in the tray, by the clock. Click it to type a task, or hold Ctrl+Space to talk."
     }
