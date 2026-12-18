@@ -37,8 +37,8 @@ mod app {
         LB_ADDSTRING, LB_GETTOPINDEX, LBS_NOTIFY, LoadCursorW, MSG, PostQuitMessage,
         RegisterClassW, SW_HIDE, SW_SHOW, SendMessageW, SetTimer, SetWindowTextW, ShowWindow,
         TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND, WM_DESTROY, WM_KEYDOWN,
-        WM_TIMER, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
-        WS_VSCROLL,
+        WM_MOUSEWHEEL, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_SYSMENU,
+        WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
     };
     use windows::core::{HSTRING, PCWSTR, w};
 
@@ -152,6 +152,14 @@ mod app {
                 }
                 LRESULT(0)
             }
+            // A wheel turn anywhere in the window scrolls the list, as a
+            // page scrolls under the pointer in a real app (and in
+            // Freefall's simulated fixture).
+            WM_MOUSEWHEEL => {
+                // SAFETY: our own list box, the wheel message as it came.
+                unsafe { SendMessageW(child(window, LIST), msg, Some(wparam), Some(lparam)) };
+                LRESULT(0)
+            }
             WM_TIMER if wparam.0 == WATCH => {
                 // SAFETY: our own list box.
                 let top = unsafe { SendMessageW(child(window, LIST), LB_GETTOPINDEX, None, None) }.0
@@ -239,6 +247,10 @@ mod app {
             };
             let edit = WS_BORDER.0 | WS_TABSTOP.0 | ES_AUTOHSCROLL as u32;
             let button = WS_TABSTOP.0 | BS_PUSHBUTTON as u32;
+            // A label just before the field gives it its accessible name, as
+            // real apps label a search box (and Freefall's simulated fixture
+            // names its field "Search"); unlabeled, it was named by its id.
+            control(window, w!("STATIC"), "Search", 0, 0, [16, 0, 120, 15]);
             control(window, w!("EDIT"), "", edit, SEARCH, [16, 16, 300, 26]);
             control(
                 window,

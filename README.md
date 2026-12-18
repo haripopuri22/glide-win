@@ -101,7 +101,7 @@ glide --version
 8. [x] One-line installer and first release (0.1.0); 1.0.0 once the desktop
        suite proved the version 1 bar (33 of 33 cases)
 9. [ ] Speed: patches to the bundled brain, measured against Freefall's
-       own benchmarks (baseline: [benchmarks/brain-speed.md](benchmarks/brain-speed.md))
+       own benchmarks (baselines: [brain](benchmarks/brain-speed.md), [client](benchmarks/client-speed.md))
 
 Each step lands as its own small pull request.
 
