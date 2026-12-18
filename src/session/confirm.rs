@@ -65,6 +65,10 @@ impl<T: Transport> Transport for Confirming<T> {
         self.inner.send_text(reply.to_string())?;
         Ok(None)
     }
+
+    fn close_reason(&self) -> Option<String> {
+        self.inner.close_reason()
+    }
 }
 
 /// With `GLIDE_TRACE=1`, the brain's reasons the client does not keep:

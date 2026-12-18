@@ -19,7 +19,7 @@ pub fn run(client: &[String]) -> i32 {
 }
 
 fn options(client: &[String]) -> Result<Args, String> {
-    let options = runner::parse_args(client).map_err(|_| APP_USAGE.to_string())?;
+    let options = runner::parse_args(client).map_err(|e| explained(&e))?;
     if options.text.is_some() {
         return Err("glide app takes no task: other agents send them".into());
     }
@@ -27,6 +27,17 @@ fn options(client: &[String]) -> Result<Args, String> {
         return Err("glide app runs on this computer only, not with --fake".into());
     }
     Ok(options)
+}
+
+/// The parser's reason with glide app's usage, or the usage alone for an
+/// unknown argument or --help (the parser's own usage names options glide
+/// app lacks).
+fn explained(error: &str) -> String {
+    if error.starts_with("unknown argument") || error.starts_with("usage:") {
+        APP_USAGE.to_string()
+    } else {
+        format!("{}\n{APP_USAGE}", error.lines().next().unwrap_or(error))
+    }
 }
 
 #[cfg(windows)]
@@ -54,5 +65,16 @@ mod tests {
         assert!(options(&words(&["--text", "hi"])).is_err());
         assert!(options(&words(&["--fake"])).is_err());
         assert_eq!(options(&words(&["--loud"])), Err(APP_USAGE.to_string()));
+    }
+
+    #[test]
+    fn a_refused_option_says_why() {
+        let refused = options(&words(&["--mode", "background"])).unwrap_err();
+        assert!(
+            refused.starts_with("background mode acts on one app"),
+            "{refused}"
+        );
+        assert!(refused.ends_with(APP_USAGE), "{refused}");
+        assert_eq!(options(&words(&["--help"])), Err(APP_USAGE.to_string()));
     }
 }

@@ -1,0 +1,69 @@
+diff --git a/src/freefall/brain/loop.py b/src/freefall/brain/loop.py
+index 665557b..055681f 100644
+--- a/src/freefall/brain/loop.py
++++ b/src/freefall/brain/loop.py
+@@ -371,6 +371,17 @@ class CommandSink(Protocol):
+     def release_all(self) -> list[OSEvent]: ...
+ 
+ 
++# glide-win: some models (gpt-6-luna, about one turn in nine in glide's
++# suite) send an empty reply now and then and plan fine on the next turn,
++# as 0.2.0 let them. The run loop goes on, up to this many empty replies
++# in a row, before the task stops.
++EMPTY_REPLIES_TOLERATED = 2
++
++
++class EmptyReply(ProviderError):
++    """glide-win: the planner's reply ended with no text."""
++
++
+ class Brain:
+     # A mutating line, or a line a `point` returns, that is denied, declined
+     # or fails stops the run (public #296): the lines after it were planned
+@@ -1935,7 +1946,7 @@ class Brain:
+                 elif not guard.text.strip() and not self._stopping():
+                     # A stream of role or usage events can end normally. Sending
+                     # the screen again with command feedback would waste a turn.
+-                    raise ProviderError("the planner returned no text")
++                    raise EmptyReply("the planner returned no text")
+                 elif getattr(getattr(self.provider, "timing", None), "truncated", False) and parser.buffer.strip():
+                     # The reply stopped at the token limit in the middle of a
+                     # line: `click 640 300` cut to `click 640 3` is a valid
+@@ -2366,6 +2377,7 @@ class Brain:
+         await self.ground_target(utterance, self.ring.newest() or first)
+         result = RunResult("max_turns")
+         turn = 0
++        self._empty_replies = 0  # glide-win: empty replies in a row
+         reread = False  # this turn was already planned again after an unreadable reply (#1060)
+         blip_retried = False  # this turn was already planned again after a model blip
+         while turn < self.cfg.max_turns:
+@@ -2438,6 +2450,21 @@ class Brain:
+             try:
+                 n, stopped = await turn_task
+             except Exception as exc:
++                if isinstance(exc, EmptyReply) and self._turn_commands == 0 and not self.killswitch.stopped:
++                    # glide-win: nothing of this turn ran. Go on to the next
++                    # turn, on a fresh screenshot as 0.2.0 did, with the
++                    # feedback and pictures the empty call took and a word on
++                    # the empty reply: the same request asked again tends to
++                    # come back empty again.
++                    self._empty_replies += 1
++                    if self._empty_replies <= EMPTY_REPLIES_TOLERATED:
++                        self.print("the planner returned no text; planning the next turn")
++                        self._log("empty_reply", turn=turn, count=self._empty_replies)
++                        self.feedback = feedback_before + [f for f in self.feedback if f not in feedback_before]
++                        self.feedback.append("Your last reply was empty. Reply with command lines for the next step.")
++                        self.extra_images = images_before + self.extra_images
++                        reread = blip_retried = False  # the next turn gets its own retry
++                        continue
+                 unreadable = self._model_failed and unreadable_reply(exc)
+                 if unreadable and not reread and self._turn_commands == 0 and not self.killswitch.stopped:
+                     # Public #1060: the model server could not read the
+@@ -2487,6 +2514,7 @@ class Brain:
+                     result.failed_model = str(getattr(self.provider, "name", "") or "the model")[:80]
+                 break
+             reread = blip_retried = False
++            self._empty_replies = 0  # glide-win: a reply with text ends the run of empty ones
+             result.commands += n
+             if self.killswitch.stopped:  # also when a line stopped it after the stream ended
+                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"

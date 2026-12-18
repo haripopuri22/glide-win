@@ -204,6 +204,7 @@ mod tests {
             enabled: true,
             secure: false,
             owner: None,
+            dialog: false,
             rect,
             children: Vec::new(),
         }
@@ -282,6 +283,7 @@ mod tests {
             id: None,
             value: None,
             enabled: None,
+            dialog: None,
             x: 0,
             y: 0,
             w: 100,

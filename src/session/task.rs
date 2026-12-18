@@ -53,6 +53,10 @@ impl<T: Transport> Transport for Shared<T> {
     fn recv(&mut self, timeout: Duration) -> Result<Option<Incoming>, String> {
         self.with(|t| t.recv(timeout))
     }
+
+    fn close_reason(&self) -> Option<String> {
+        self.0.lock().ok()?.close_reason()
+    }
 }
 
 /// Send a recording (24 kHz mono PCM16) and mark its end, which asks the
@@ -115,10 +119,15 @@ pub fn run_task<T: Transport>(
     outcome
 }
 
+/// Brain errors that refuse the request itself: the model has no key, or
+/// a scripted demo model was asked to act outside dry run.
+const REFUSED_REQUEST: [&str; 2] = ["missing_key", "dry_run_only"];
+
 /// The client's `wait_for_task`, and for speech also: the first update says
 /// what the brain heard, and an error before it ends the wait, as the
 /// recording did not become a task (no speech, a missing key, busy). For
-/// typed text errors are only logged, exactly as the client does.
+/// typed text only an error that refuses the request itself ends it (as
+/// Freefall's runner does): no task will ever come; others are logged.
 fn wait_for_task<T: Transport>(
     client: &mut Client<T>,
     budget: Duration,
@@ -145,6 +154,9 @@ fn wait_for_task<T: Transport>(
         }
         match event {
             Some(BrainEvent::Error(e)) if spoken && !heard => return Err(e.message),
+            Some(BrainEvent::Error(e)) if REFUSED_REQUEST.contains(&e.code.as_str()) => {
+                return Err(e.message);
+            }
             Some(BrainEvent::TaskUpdated(task)) => {
                 if !heard && spoken {
                     output(format!("heard: {}", task.title));
@@ -189,12 +201,22 @@ pub fn stay_connected<T: Transport>(
     printed.print_new(client, &mut output);
     report_end(client, &mut output);
     match outcome {
-        Err(e) if e == BRAIN_CLOSED => {
-            output("the brain closed the session".into());
-            Ok(())
-        }
-        other => other,
+        Err(e) => match closed_by_brain(&e) {
+            Some(line) => {
+                output(line);
+                Ok(())
+            }
+            None => Err(e),
+        },
+        ok => ok,
     }
+}
+
+/// The line for an app session the brain ended; None for any other error.
+/// The brain's own reason is left out: it may be any program's text.
+fn closed_by_brain(error: &str) -> Option<String> {
+    let rest = error.strip_prefix(BRAIN_CLOSED)?;
+    (rest.is_empty() || rest.starts_with(": ")).then(|| format!("the {BRAIN_CLOSED}"))
 }
 
 /// How the client reports the brain ending the connection.
@@ -402,6 +424,20 @@ mod tests {
     }
 
     #[test]
+    fn a_close_with_a_reason_ends_the_app_session_too_unquoted() {
+        assert_eq!(
+            closed_by_brain("brain closed the session: brain stopping").as_deref(),
+            Some("the brain closed the session")
+        );
+        assert_eq!(
+            closed_by_brain("brain closed the session").as_deref(),
+            Some("the brain closed the session")
+        );
+        assert_eq!(closed_by_brain("brain closed the sessions"), None);
+        assert_eq!(closed_by_brain("connection aborted"), None);
+    }
+
+    #[test]
     fn staying_ends_when_the_brain_closes() {
         let (mut client, _connection, brain) = session();
         drop(brain);
@@ -532,6 +568,49 @@ mod tests {
             |_| {},
         );
         assert_eq!(outcome, Ok(()));
+    }
+
+    #[test]
+    fn a_typed_task_the_brain_refuses_ends_with_its_words() {
+        let (mut client, mut connection, mut brain) = session();
+        brain_says(
+            &mut brain,
+            "error",
+            json!({"code": "dry_run_only", "message": "The demo model only runs in dry run."}),
+        );
+        let outcome = run_task(
+            &mut client,
+            &mut connection,
+            "s_1",
+            Ask::Text("open notepad"),
+            Duration::from_secs(5),
+            |_| {},
+        );
+        assert_eq!(outcome, Err("The demo model only runs in dry run.".into()));
+    }
+
+    #[test]
+    fn a_refusal_after_a_task_update_still_ends_the_wait() {
+        let (mut client, mut connection, mut brain) = session();
+        brain_says(
+            &mut brain,
+            ev::TASK_UPDATED,
+            json!({"task_id": 1, "state": "pending", "title": "open notepad"}),
+        );
+        brain_says(
+            &mut brain,
+            "error",
+            json!({"code": "dry_run_only", "message": "The demo model only runs in dry run."}),
+        );
+        let outcome = run_task(
+            &mut client,
+            &mut connection,
+            "s_1",
+            Ask::Text("open notepad"),
+            Duration::from_secs(5),
+            |_| {},
+        );
+        assert_eq!(outcome, Err("The demo model only runs in dry run.".into()));
     }
 
     #[test]

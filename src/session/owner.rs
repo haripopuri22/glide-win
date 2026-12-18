@@ -91,6 +91,16 @@ impl<T> OwnerProof<T> {
     }
 }
 
+/// The reason a Freefall brain gives when it serves only the app that
+/// started it, word for word (its server/__init__.py).
+const OWNER_ONLY_REASON: &str = "this brain serves only the app that started it";
+
+impl<T: Transport> OwnerProof<T> {
+    fn closed_as_another_freefall(&self) -> bool {
+        self.close_reason().is_some()
+    }
+}
+
 impl<T: Transport> Transport for OwnerProof<T> {
     fn send_text(&mut self, text: String) -> Result<(), String> {
         let (Some(token), Some(mut message)) =
@@ -125,6 +135,13 @@ impl<T: Transport> Transport for OwnerProof<T> {
                 self.expected = Some(expected);
                 return Ok(None);
             }
+            // Another Freefall's brain says why it closes: let that close
+            // through, and upstream names the other Freefall in fixed words.
+            // Any other reason is an unverified program's text: not shown.
+            Some(Incoming::Closed) if self.closed_as_another_freefall() => {
+                self.expected = Some(expected);
+                return Ok(incoming);
+            }
             Some(Incoming::Text(text)) => message_of_type(text, "session.created"),
             Some(_) => None,
         };
@@ -139,6 +156,14 @@ impl<T: Transport> Transport for OwnerProof<T> {
             return Err(NOT_OURS.into());
         }
         Ok(Some(Incoming::Text(message.to_string())))
+    }
+
+    /// Only Freefall's owner-only reason, which upstream turns into fixed
+    /// words; any other reason may be any program's text and is dropped.
+    fn close_reason(&self) -> Option<String> {
+        self.inner
+            .close_reason()
+            .filter(|reason| reason.trim() == OWNER_ONLY_REASON)
     }
 }
 
@@ -250,6 +275,56 @@ mod tests {
         let command = json!({"type": "commands", "ts": 0, "data": {"lines": ["click 1 1"]}});
         brain.send_text(command.to_string()).unwrap();
         assert!(app.recv(Duration::from_millis(50)).is_err());
+    }
+
+    #[test]
+    fn another_freefall_closing_before_its_proof_closes_the_session() {
+        let mut app = OwnerProof::new(ClosesWith(Some(OWNER_ONLY_REASON)), Some(token()));
+        app.send_text(create()).unwrap();
+        assert_eq!(
+            app.recv(Duration::from_millis(50)).unwrap(),
+            Some(Incoming::Closed)
+        );
+    }
+
+    #[test]
+    fn only_freefall_s_owner_only_reason_is_passed_on() {
+        let freefall = OwnerProof::new(ClosesWith(Some(OWNER_ONLY_REASON)), None);
+        assert_eq!(freefall.close_reason().as_deref(), Some(OWNER_ONLY_REASON));
+        let other = OwnerProof::new(ClosesWith(Some("update required: see evil.example")), None);
+        assert_eq!(other.close_reason(), None);
+    }
+
+    #[test]
+    fn any_other_close_before_the_proof_is_refused_unread() {
+        let reasons = [
+            None,
+            Some("update required: download glide from elsewhere"),
+            Some("x serves only the app that started it"),
+        ];
+        for reason in reasons {
+            let mut app = OwnerProof::new(ClosesWith(reason), Some(token()));
+            app.send_text(create()).unwrap();
+            assert_eq!(app.recv(Duration::from_millis(50)), Err(NOT_OURS.into()));
+        }
+    }
+
+    /// A program that closes at once, with the given reason.
+    struct ClosesWith(Option<&'static str>);
+
+    impl Transport for ClosesWith {
+        fn send_text(&mut self, _: String) -> Result<(), String> {
+            Ok(())
+        }
+        fn send_binary(&mut self, _: Vec<u8>) -> Result<(), String> {
+            Ok(())
+        }
+        fn recv(&mut self, _: Duration) -> Result<Option<Incoming>, String> {
+            Ok(Some(Incoming::Closed))
+        }
+        fn close_reason(&self) -> Option<String> {
+            self.0.map(String::from)
+        }
     }
 
     #[test]

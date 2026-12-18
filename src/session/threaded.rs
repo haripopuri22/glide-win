@@ -7,6 +7,7 @@
 //! the task thread gets what arrived through a channel.
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use freefall_client_core::transport::{Incoming, Transport};
@@ -23,12 +24,16 @@ enum Outgoing {
 pub struct Threaded {
     outgoing: Sender<Outgoing>,
     incoming: Receiver<Result<Incoming, String>>,
+    /// The brain's reason for closing, read on the connection thread.
+    close_reason: Arc<Mutex<Option<String>>>,
 }
 
 impl Threaded {
     pub fn new<T: Transport + Send + 'static>(mut inner: T) -> Self {
         let (outgoing, to_send) = channel::<Outgoing>();
         let (arrived, incoming) = channel();
+        let close_reason = Arc::new(Mutex::new(None));
+        let reason = Arc::clone(&close_reason);
         std::thread::spawn(move || {
             loop {
                 loop {
@@ -48,6 +53,9 @@ impl Threaded {
                     Ok(None) => {}
                     Ok(Some(message)) => {
                         let closed = message == Incoming::Closed;
+                        if closed && let Ok(mut reason) = reason.lock() {
+                            *reason = inner.close_reason();
+                        }
                         if arrived.send(Ok(message)).is_err() || closed {
                             return;
                         }
@@ -59,7 +67,11 @@ impl Threaded {
                 }
             }
         });
-        Self { outgoing, incoming }
+        Self {
+            outgoing,
+            incoming,
+            close_reason,
+        }
     }
 
     fn send(&mut self, message: Outgoing) -> Result<(), String> {
@@ -85,6 +97,10 @@ impl Transport for Threaded {
             Err(RecvTimeoutError::Disconnected) => Ok(Some(Incoming::Closed)),
         }
     }
+
+    fn close_reason(&self) -> Option<String> {
+        self.close_reason.lock().ok()?.clone()
+    }
 }
 
 #[cfg(test)]
@@ -109,5 +125,35 @@ mod tests {
             Some(Incoming::Text("welcome".into()))
         );
         assert_eq!(threaded.recv(Duration::from_millis(30)).unwrap(), None);
+    }
+
+    struct ClosesWithAReason;
+
+    impl Transport for ClosesWithAReason {
+        fn send_text(&mut self, _: String) -> Result<(), String> {
+            Ok(())
+        }
+        fn send_binary(&mut self, _: Vec<u8>) -> Result<(), String> {
+            Ok(())
+        }
+        fn recv(&mut self, _: Duration) -> Result<Option<Incoming>, String> {
+            Ok(Some(Incoming::Closed))
+        }
+        fn close_reason(&self) -> Option<String> {
+            Some("this brain serves only the app that started it".into())
+        }
+    }
+
+    #[test]
+    fn the_brain_s_reason_for_closing_comes_through() {
+        let mut threaded = Threaded::new(ClosesWithAReason);
+        assert_eq!(
+            threaded.recv(Duration::from_secs(1)).unwrap(),
+            Some(Incoming::Closed)
+        );
+        assert_eq!(
+            threaded.close_reason().as_deref(),
+            Some("this brain serves only the app that started it")
+        );
     }
 }

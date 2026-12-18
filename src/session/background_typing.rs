@@ -36,10 +36,10 @@ pub enum Message {
         right: bool,
         down: bool,
     },
-    /// A wheel turn at the batch's point, in the plan's notches.
+    /// A wheel turn at the batch's point, in the plan's wheel lines.
     Wheel {
         horizontal: bool,
-        notches: i16,
+        lines: i16,
     },
 }
 
@@ -52,13 +52,10 @@ pub fn scroll(events: &[PlannedEvent]) -> Option<((f64, f64), Vec<Message>)> {
         match event {
             PlannedEvent::MouseMove { x, y } if turns.is_empty() => at = Some((x, y)),
             PlannedEvent::Scroll { dx, dy } => {
-                for (horizontal, notches) in [(false, dy), (true, dx)] {
-                    if notches != 0 {
-                        let notches = i16::try_from(notches).ok()?;
-                        turns.push(Message::Wheel {
-                            horizontal,
-                            notches,
-                        });
+                for (horizontal, lines) in [(false, dy), (true, dx)] {
+                    if lines != 0 {
+                        let lines = i16::try_from(lines).ok()?;
+                        turns.push(Message::Wheel { horizontal, lines });
                     }
                 }
             }
@@ -591,10 +588,7 @@ impl Control for WindowControl {
                         post(WM_MOUSEMOVE, 0, at)?;
                         post(msg, held, at)?;
                     }
-                    Message::Wheel {
-                        horizontal,
-                        notches,
-                    } => {
+                    Message::Wheel { horizontal, lines } => {
                         // The signs of upstream's Background wheel messages
                         // (freefall-windows background.rs). Wheel messages
                         // carry screen coordinates.
@@ -603,7 +597,8 @@ impl Control for WindowControl {
                         } else {
                             (WM_MOUSEWHEEL, 1)
                         };
-                        let delta = (sign * i32::from(*notches) * 120).clamp(-32768, 32767) as i16;
+                        let units = super::long_scroll::UNITS_PER_LINE as i32;
+                        let delta = (sign * i32::from(*lines) * units).clamp(-32768, 32767) as i16;
                         let screen =
                             (((y as i32) as u16 as isize) << 16) | ((x as i32) as u16 as isize);
                         post(msg, (delta as u16 as usize) << 16, screen)?;
@@ -757,15 +752,15 @@ mod tests {
     fn a_scroll_at_a_point_is_a_wheel_turn_for_the_control_there() {
         let events = [
             PlannedEvent::MouseMove { x: 40.0, y: 50.0 },
-            PlannedEvent::Scroll { dx: 0, dy: -600 },
+            PlannedEvent::Scroll { dx: 0, dy: -1800 },
         ];
         let (at, turns) = scroll(&events).unwrap();
         assert_eq!(at, (40.0, 50.0));
         assert_eq!(
             turns,
-            [-273, -273, -54].map(|notches| Message::Wheel {
+            [-819, -819, -162].map(|lines| Message::Wheel {
                 horizontal: false,
-                notches
+                lines
             })
         );
         assert!(scroll(&events[1..]).is_none(), "no point, no turn");

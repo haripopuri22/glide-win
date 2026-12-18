@@ -31,11 +31,11 @@ sha2 = "0.11.0"
 # Its client core too, at the same commit: glide runs voice sessions with it.
 [dependencies.freefall-client-core]
 git = "https://github.com/walidboulanouar/freefall"
-rev = "2c67a77efcbe2b9241bc88e3819b78595f016530"
+rev = "67d375713405aab12cea4bc5eadab121d822af71"
 
 [dependencies.freefall-windows]
 git = "https://github.com/walidboulanouar/freefall"
-rev = "2c67a77efcbe2b9241bc88e3819b78595f016530"
+rev = "67d375713405aab12cea4bc5eadab121d822af71"
 
 # Microsoft's Windows API projection, the version freefall-windows pins.
 [target.'cfg(windows)'.dependencies.windows]

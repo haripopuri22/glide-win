@@ -8,9 +8,12 @@
 
 pub mod backend;
 pub mod change;
+pub mod consent;
+pub mod disclosure;
 pub mod fakes;
 pub mod lines;
 pub mod media;
+pub mod owner;
 pub mod plan;
 pub mod privacy;
 pub use freefall_protocol as protocol;
