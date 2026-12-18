@@ -140,6 +140,7 @@ fn wait_for_task<T: Transport>(
 ) -> Result<(), String> {
     let mut frames = FrameClock::new(Duration::from_secs(1));
     frames.tried(Duration::ZERO);
+    let mut ran = client.results.len();
     let mut heard = false;
     loop {
         printed.print_new(client, output);
@@ -152,6 +153,9 @@ fn wait_for_task<T: Transport>(
             return Ok(());
         }
         let event = client.pump(remaining.min(Duration::from_millis(100)))?;
+        if acted_since(client, &mut ran) {
+            frames.acted(elapsed());
+        }
         if client.stopped() {
             return Ok(());
         }
@@ -160,7 +164,6 @@ fn wait_for_task<T: Transport>(
             Some(BrainEvent::Error(e)) if REFUSED_REQUEST.contains(&e.code.as_str()) => {
                 return Err(e.message);
             }
-            Some(BrainEvent::Commands(_)) => frames.acted(elapsed()),
             Some(BrainEvent::TaskUpdated(task)) => {
                 if !heard && spoken {
                     output(format!("heard: {}", task.title));
@@ -183,6 +186,13 @@ fn wait_for_task<T: Transport>(
             frames.tried(elapsed());
         }
     }
+}
+
+/// Whether commands ran since `ran` results: those after a `wait` run in a
+/// later pump than the one that brought them. Moves `ran` up to now.
+fn acted_since<T: Transport>(client: &Client<T>, ran: &mut usize) -> bool {
+    let now = client.results.len();
+    std::mem::replace(ran, now) < now
 }
 
 /// Stay the brain's app, as Freefall's Mac app does, until `keep_going`
@@ -239,6 +249,7 @@ fn answer_while<T: Transport>(
     let start = Instant::now();
     let mut frames = FrameClock::new(frame_every);
     frames.tried(Duration::ZERO);
+    let mut ran = client.results.len();
     let mut last_frame = Instant::now();
     let mut last_error: Option<String> = None;
     while keep_going() {
@@ -246,7 +257,8 @@ fn answer_while<T: Transport>(
         if client.stopped() {
             return Ok(());
         }
-        if let Some(BrainEvent::Commands(_)) = client.pump(Duration::from_millis(100))? {
+        client.pump(Duration::from_millis(100))?;
+        if acted_since(client, &mut ran) {
             frames.acted(start.elapsed());
         }
         printed.print_new(client, output);
