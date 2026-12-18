@@ -115,10 +115,15 @@ pub fn run_task<T: Transport>(
     outcome
 }
 
+/// Brain errors that refuse the request itself: the model has no key, or
+/// a scripted demo model was asked to act outside dry run.
+const REFUSED_REQUEST: [&str; 2] = ["missing_key", "dry_run_only"];
+
 /// The client's `wait_for_task`, and for speech also: the first update says
 /// what the brain heard, and an error before it ends the wait, as the
 /// recording did not become a task (no speech, a missing key, busy). For
-/// typed text errors are only logged, exactly as the client does.
+/// typed text only an error that refuses the request itself ends it (as
+/// Freefall's runner does): no task will ever come; others are logged.
 fn wait_for_task<T: Transport>(
     client: &mut Client<T>,
     budget: Duration,
@@ -145,6 +150,9 @@ fn wait_for_task<T: Transport>(
         }
         match event {
             Some(BrainEvent::Error(e)) if spoken && !heard => return Err(e.message),
+            Some(BrainEvent::Error(e)) if !heard && REFUSED_REQUEST.contains(&e.code.as_str()) => {
+                return Err(e.message);
+            }
             Some(BrainEvent::TaskUpdated(task)) => {
                 if !heard && spoken {
                     output(format!("heard: {}", task.title));
@@ -532,6 +540,25 @@ mod tests {
             |_| {},
         );
         assert_eq!(outcome, Ok(()));
+    }
+
+    #[test]
+    fn a_typed_task_the_brain_refuses_ends_with_its_words() {
+        let (mut client, mut connection, mut brain) = session();
+        brain_says(
+            &mut brain,
+            "error",
+            json!({"code": "dry_run_only", "message": "The demo model only runs in dry run."}),
+        );
+        let outcome = run_task(
+            &mut client,
+            &mut connection,
+            "s_1",
+            Ask::Text("open notepad"),
+            Duration::from_secs(5),
+            |_| {},
+        );
+        assert_eq!(outcome, Err("The demo model only runs in dry run.".into()));
     }
 
     #[test]
