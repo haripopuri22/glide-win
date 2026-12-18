@@ -229,10 +229,13 @@ fn last_click(events: &[PlannedEvent], before: Option<(f64, f64)>) -> Option<(f6
 
 /// Sends messages to the target's control at a screen point.
 pub trait Control {
+    /// `expected`, when given, is the control the keys were checked for:
+    /// nothing is sent if another control is at the point by now.
     fn send(
         &mut self,
         target: TargetBinding,
         at: (f64, f64),
+        expected: Option<isize>,
         messages: &[Message],
     ) -> Result<(), String>;
 
@@ -240,6 +243,9 @@ pub trait Control {
     /// keeps no keyboard focus on another control.
     fn field_at(&mut self, target: TargetBinding, at: (f64, f64)) -> Option<FieldNow>;
 }
+
+/// Where keys go: a point, and the control checked there, if any.
+type KeysGo = ((f64, f64), Option<isize>);
 
 /// The text field at a point as it is now: its control, and whether the
 /// app's own keyboard focus is on it (then any key belongs there).
@@ -324,7 +330,7 @@ impl TypingPoint {
         app: u32,
         text_only: bool,
         field_at: impl FnOnce((f64, f64)) -> Option<FieldNow>,
-    ) -> Result<Option<(f64, f64)>, String> {
+    ) -> Result<Option<KeysGo>, String> {
         let (clicked, field) = {
             let mut places = self.lock();
             let places = places.of(app);
@@ -332,14 +338,14 @@ impl TypingPoint {
             (places.clicked, field)
         };
         let field = match (clicked, field) {
-            (Some(at), _) => return Ok(Some(at)),
+            (Some(at), _) => return Ok(Some((at, None))),
             (None, None) => return Ok(None),
             (None, Some(field)) => field,
         };
         match field_at(field.at) {
             Some(now) if now.control != field.control => Err(FIELD_GONE.into()),
             None => Err(FIELD_GONE.into()),
-            Some(now) if text_only || now.has_focus => Ok(Some(field.at)),
+            Some(now) if text_only || now.has_focus => Ok(Some((field.at, Some(field.control)))),
             Some(_) => Err(CLICK_FIRST.into()),
         }
     }
@@ -443,12 +449,12 @@ impl<C: Control> Input for BackgroundTyping<C> {
         let typing = typing_only(events);
         if let (Mode::Background, Some(target)) = (mode, target) {
             if let Some((at, buttons)) = click(events) {
-                self.control.send(target, at, &buttons)?;
+                self.control.send(target, at, None, &buttons)?;
                 self.point.set_clicked(target.pid, Some(at));
                 return Ok("background-control");
             }
             if let Some((at, turns)) = scroll(events) {
-                self.control.send(target, at, &turns)?;
+                self.control.send(target, at, None, &turns)?;
                 return Ok("background-control");
             }
             if let Some(keys) = typing {
@@ -458,8 +464,8 @@ impl<C: Control> Input for BackgroundTyping<C> {
                 let at = self
                     .point
                     .for_keys(target.pid, text_only, |at| control.field_at(target, at))?;
-                if let Some(at) = at {
-                    self.control.send(target, at, &messages?)?;
+                if let Some((at, expected)) = at {
+                    self.control.send(target, at, expected, &messages?)?;
                     return Ok("background-control");
                 }
             }
@@ -549,6 +555,7 @@ impl Control for WindowControl {
         &mut self,
         target: TargetBinding,
         at: (f64, f64),
+        expected: Option<isize>,
         messages: &[Message],
     ) -> Result<(), String> {
         use windows::Win32::Foundation::{LPARAM, WPARAM};
@@ -561,6 +568,9 @@ impl Control for WindowControl {
         const EM_SETSEL: u32 = 0x00B1;
         let (x, y) = at;
         let (control, inside) = control_at(target, at)?;
+        if expected.is_some_and(|h| h != control.0 as isize) {
+            return Err(FIELD_GONE.into());
+        }
         // SAFETY: posts to a control of the bound app.
         unsafe {
             let post = |msg: u32, w: usize, l: isize| {
@@ -694,7 +704,13 @@ mod tests {
     struct Sent(std::rc::Rc<std::cell::RefCell<Sends>>);
 
     impl Control for Sent {
-        fn send(&mut self, _: TargetBinding, at: (f64, f64), m: &[Message]) -> Result<(), String> {
+        fn send(
+            &mut self,
+            _: TargetBinding,
+            at: (f64, f64),
+            _: Option<isize>,
+            m: &[Message],
+        ) -> Result<(), String> {
             self.0.borrow_mut().push((at, m.to_vec()));
             Ok(())
         }
@@ -900,7 +916,7 @@ mod tests {
         point.report(7, || Some(field_at((5.0, 6.0))));
         assert_eq!(
             point.for_keys(7, true, |_| Some(now(77, false))),
-            Ok(Some((5.0, 6.0)))
+            Ok(Some(((5.0, 6.0), Some(77))))
         );
         assert_eq!(
             point.for_keys(7, true, |_| Some(now(78, false))),
@@ -931,13 +947,13 @@ mod tests {
         );
         assert_eq!(
             point.for_keys(7, false, |_| Some(now(77, true))),
-            Ok(Some((5.0, 6.0))),
+            Ok(Some(((5.0, 6.0), Some(77)))),
             "any key once the app's own focus is on the field"
         );
         point.set_clicked(7, Some((1.0, 1.0)));
         assert_eq!(
             point.for_keys(7, false, |_| None),
-            Ok(Some((1.0, 1.0))),
+            Ok(Some(((1.0, 1.0), None))),
             "after a click, any key"
         );
         assert!(only_text(&[
@@ -964,7 +980,10 @@ mod tests {
         });
         assert!(!looked.get(), "no lookup until a click");
         point.set_clicked(7, Some((1.0, 1.0)));
-        assert_eq!(point.for_keys(7, true, |_| None), Ok(Some((1.0, 1.0))));
+        assert_eq!(
+            point.for_keys(7, true, |_| None),
+            Ok(Some(((1.0, 1.0), None)))
+        );
     }
 
     #[test]
@@ -982,7 +1001,7 @@ mod tests {
         );
         assert_eq!(
             point.for_keys(7, true, |_| None),
-            Ok(Some((3.0, 4.0))),
+            Ok(Some(((3.0, 4.0), None))),
             "back in app 7"
         );
     }
