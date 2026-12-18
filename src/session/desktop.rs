@@ -14,7 +14,7 @@ use freefall_windows::{CLIENT_NAME, disclosure, win};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use super::background_typing::{BackgroundTyping, WindowControl};
+use super::background_typing::{BackgroundTyping, ElementActions, WindowControl};
 use super::confirm::{Confirming, ask_in_a_box, ignore_answer_clicks};
 use super::editable_documents::{self, EditableDocuments};
 use super::fresh_capture::FreshCapture;
@@ -91,6 +91,8 @@ fn start(
     if a.mode == Mode::Background && target.is_some() {
         let input = std::mem::replace(&mut backends.input, Box::new(NoInput));
         let typing = BackgroundTyping::new(input, WindowControl);
+        let ax = std::mem::replace(&mut backends.ax, Box::new(NoAx));
+        backends.ax = Box::new(ElementActions::new(ax, typing.typing_point()));
         typing_point = Some(typing.typing_point());
         backends.input = Box::new(typing);
     }

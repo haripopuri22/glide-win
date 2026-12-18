@@ -7,18 +7,20 @@
 //! are lost: typing into Notepad behind another app did nothing.
 //!
 //! glide sends them to the control the task last clicked instead: the
-//! app's child window under that point. Before any click, they go to the
-//! app's only text field, when it has exactly one. Clicks go the same way: to the
+//! app's child window under that point. Before any click, text (not other
+//! keys) goes to the app's only text field, when it has exactly one and the
+//! task has not acted on an element. Clicks go the same way: to the
 //! app's control at the point, even when the user's own window covers it
 //! (Freefall's click goes to whatever window is on top there, and refuses
 //! when that isn't the app). It also gives the common text
 //! shortcuts their edit messages, which need no held Ctrl: Ctrl+A, C, V, X
 //! and Z. Other shortcuts are refused with a hint, as Freefall does.
 
-use freefall_client_core::backend::Input;
+use freefall_client_core::backend::{Accessibility, AxAction, Input};
 use freefall_client_core::lines::Button;
 use freefall_client_core::plan::PlannedEvent;
-use freefall_client_core::privacy::TargetBinding;
+use freefall_client_core::privacy::{AxNode, TargetBinding};
+use freefall_client_core::protocol::AxElement;
 use freefall_client_core::protocol::Mode;
 use std::sync::{Arc, Mutex};
 
@@ -193,6 +195,13 @@ fn typing_only(events: &[PlannedEvent]) -> Option<Vec<PlannedEvent>> {
     (only_keys && keys.iter().any(is_typing)).then_some(keys)
 }
 
+/// Only text and pauses: no key that could press or move something.
+fn is_plain_text(events: &[PlannedEvent]) -> bool {
+    events
+        .iter()
+        .all(|e| matches!(e, PlannedEvent::Unicode { .. } | PlannedEvent::Sleep { .. }))
+}
+
 /// Where the task last pressed the mouse, after these events.
 fn last_click(events: &[PlannedEvent], before: Option<(f64, f64)>) -> Option<(f64, f64)> {
     let mut at = None;
@@ -238,6 +247,10 @@ pub struct Field {
 }
 
 /// Said when the field the gate judged is gone by the time its keys come.
+/// Said for keys other than text before a click: only text goes to the
+/// app's only field unasked, since a Return or Tab may belong elsewhere.
+const CLICK_FIRST: &str = "bad_command: in background mode, before any click only text goes to the app's text field; click the control first to press other keys";
+
 const FIELD_GONE: &str = "focus_changed: the text field reported for these keys is gone (a dialog took the focus, or the window moved); nothing was typed";
 
 #[derive(Default)]
@@ -245,6 +258,9 @@ struct Places {
     app: Option<u32>,
     clicked: Option<(f64, f64)>,
     reported_field: Option<Field>,
+    /// The task pressed or focused an element since its last click: the
+    /// focus may be there now, so the field is not used until a click.
+    acted_on_element: bool,
 }
 
 impl Places {
@@ -268,8 +284,12 @@ impl TypingPoint {
         app: u32,
         find_field: impl FnOnce() -> Option<Field>,
     ) -> Option<(f64, f64)> {
-        if let Some(clicked) = self.clicked(app) {
-            return Some(clicked);
+        {
+            let mut places = self.lock();
+            let places = places.of(app);
+            if places.clicked.is_some() || places.acted_on_element {
+                return places.clicked;
+            }
         }
         let field = find_field();
         self.lock().of(app).reported_field = field;
@@ -277,25 +297,37 @@ impl TypingPoint {
     }
 
     /// For the keys: the point clicked, or else the field last reported,
-    /// when `field_at` still finds that very control at its point with
-    /// nothing else holding the focus. An error when it does not: the gate
-    /// judged that field, so the keys go nowhere else. None when neither.
+    /// for plain text only, when `field_at` still finds that very control
+    /// at its point with nothing else holding the focus. An error when it
+    /// does not, or for other keys: the gate judged that field, so the keys
+    /// go nowhere else. None when neither (the keys go the usual way).
     fn for_keys(
         &self,
         app: u32,
+        plain_text: bool,
         field_at: impl FnOnce((f64, f64)) -> Option<isize>,
     ) -> Result<Option<(f64, f64)>, String> {
         let (clicked, field) = {
             let mut places = self.lock();
             let places = places.of(app);
-            (places.clicked, places.reported_field)
+            let field = places.reported_field.filter(|_| !places.acted_on_element);
+            (places.clicked, field)
         };
         match (clicked, field) {
             (Some(at), _) => Ok(Some(at)),
+            (None, None) => Ok(None),
+            (None, Some(_)) if !plain_text => Err(CLICK_FIRST.into()),
             (None, Some(field)) if field_at(field.at) == Some(field.control) => Ok(Some(field.at)),
             (None, Some(_)) => Err(FIELD_GONE.into()),
-            (None, None) => Ok(None),
         }
+    }
+
+    /// The task pressed or focused an element of `app`.
+    fn element_acted(&self, app: u32) {
+        let mut places = self.lock();
+        let places = places.of(app);
+        places.acted_on_element = true;
+        places.reported_field = None;
     }
 
     fn clicked(&self, app: u32) -> Option<(f64, f64)> {
@@ -303,11 +335,50 @@ impl TypingPoint {
     }
 
     fn set_clicked(&self, app: u32, at: Option<(f64, f64)>) {
-        self.lock().of(app).clicked = at;
+        let mut places = self.lock();
+        let places = places.of(app);
+        if at.is_some() && at != places.clicked {
+            places.acted_on_element = false;
+        }
+        places.clicked = at;
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Places> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// The accessibility backend, telling the typing point when the task acts
+/// on an element (press, focus, insert): the focus may have moved there.
+pub struct ElementActions {
+    inner: Box<dyn Accessibility>,
+    point: TypingPoint,
+}
+
+impl ElementActions {
+    pub fn new(inner: Box<dyn Accessibility>, point: TypingPoint) -> Self {
+        Self { inner, point }
+    }
+}
+
+impl Accessibility for ElementActions {
+    fn tree(
+        &mut self,
+        target: TargetBinding,
+        region: [f64; 4],
+        frame: [u32; 2],
+    ) -> Result<Vec<AxNode>, String> {
+        self.inner.tree(target, region, frame)
+    }
+
+    fn act(
+        &mut self,
+        target: TargetBinding,
+        element: &AxElement,
+        action: &AxAction,
+    ) -> Result<&'static str, String> {
+        self.point.element_acted(target.pid);
+        self.inner.act(target, element, action)
     }
 }
 
@@ -373,9 +444,10 @@ impl<C: Control> Input for BackgroundTyping<C> {
             }
             if let Some(keys) = typing {
                 let control = &mut self.control;
+                let plain_text = is_plain_text(&keys);
                 let at = self
                     .point
-                    .for_keys(target.pid, |at| control.field_at(target, at))?;
+                    .for_keys(target.pid, plain_text, |at| control.field_at(target, at))?;
                 if let Some(at) = at {
                     return self.type_into_clicked(&keys, target, at);
                 }
@@ -805,21 +877,69 @@ mod tests {
     #[test]
     fn the_keys_go_only_to_the_very_field_reported() {
         let point = TypingPoint::default();
-        assert_eq!(point.for_keys(7, |_| None), Ok(None), "nothing reported");
-        point.report(7, || Some(field_at((5.0, 6.0))));
-        assert_eq!(point.for_keys(7, |_| Some(77)), Ok(Some((5.0, 6.0))));
         assert_eq!(
-            point.for_keys(7, |_| Some(78)),
+            point.for_keys(7, true, |_| None),
+            Ok(None),
+            "nothing reported"
+        );
+        point.report(7, || Some(field_at((5.0, 6.0))));
+        assert_eq!(point.for_keys(7, true, |_| Some(77)), Ok(Some((5.0, 6.0))));
+        assert_eq!(
+            point.for_keys(7, true, |_| Some(78)),
             Err(FIELD_GONE.into()),
             "another field there"
         );
-        assert_eq!(point.for_keys(7, |_| None), Err(FIELD_GONE.into()), "gone");
+        assert_eq!(
+            point.for_keys(7, true, |_| None),
+            Err(FIELD_GONE.into()),
+            "gone"
+        );
         point.report(7, || None);
         assert_eq!(
-            point.for_keys(7, |_| Some(77)),
+            point.for_keys(7, true, |_| Some(77)),
             Ok(None),
             "a fresh report replaces it"
         );
+    }
+
+    #[test]
+    fn before_a_click_only_text_goes_to_the_field() {
+        let point = TypingPoint::default();
+        point.report(7, || Some(field_at((5.0, 6.0))));
+        assert_eq!(
+            point.for_keys(7, false, |_| Some(77)),
+            Err(CLICK_FIRST.into())
+        );
+        point.set_clicked(7, Some((1.0, 1.0)));
+        assert_eq!(
+            point.for_keys(7, false, |_| None),
+            Ok(Some((1.0, 1.0))),
+            "after a click, any key"
+        );
+        assert!(is_plain_text(&[PlannedEvent::Unicode { text: "a".into() }]));
+        assert!(!is_plain_text(&[PlannedEvent::KeyDown {
+            key: "return".into()
+        }]));
+    }
+
+    #[test]
+    fn after_an_element_action_the_field_waits_for_a_click() {
+        let point = TypingPoint::default();
+        point.report(7, || Some(field_at((5.0, 6.0))));
+        point.element_acted(7);
+        assert_eq!(
+            point.for_keys(7, true, |_| Some(77)),
+            Ok(None),
+            "the usual way"
+        );
+        let looked = std::cell::Cell::new(false);
+        point.report(7, || {
+            looked.set(true);
+            None
+        });
+        assert!(!looked.get(), "no lookup until a click");
+        point.set_clicked(7, Some((1.0, 1.0)));
+        assert_eq!(point.for_keys(7, true, |_| None), Ok(Some((1.0, 1.0))));
     }
 
     #[test]
@@ -828,7 +948,7 @@ mod tests {
         point.set_clicked(7, Some((3.0, 4.0)));
         point.report(7, || Some(field_at((5.0, 6.0))));
         assert_eq!(
-            point.for_keys(8, |_| Some(77)),
+            point.for_keys(8, true, |_| Some(77)),
             Ok(None),
             "not app 7's click or field"
         );

@@ -13,9 +13,9 @@
 //! and only when it is itself a text field: a window that draws its own
 //! controls (a browser page, a WPF form) cannot say which of them has focus,
 //! so it is not reported and the gate asks. Before the task clicks anything,
-//! the keys go to the app's only text field, when it has exactly one
+//! text goes to the app's only text field, when it has exactly one
 //! (Notepad's editor) and keeps no keyboard focus elsewhere, and that field
-//! is the report.
+//! is the report; other keys wait for a click.
 
 use freefall_client_core::Focus;
 
@@ -198,6 +198,10 @@ mod windows_impl {
                     windows.push(hwnd);
                 }
             }
+            // Each field once, by identity: a dialog may be found from its
+            // owner too, and two fields can share a middle (two maximized
+            // windows of one app).
+            let mut seen: Vec<IUIAutomationElement> = Vec::new();
             let mut found = Vec::new();
             for hwnd in windows {
                 let Ok(window) = uia.ElementFromHandle(probe::hwnd(hwnd)) else {
@@ -218,12 +222,15 @@ mod windows_impl {
                         && r.right > r.left
                         && r.bottom > r.top
                     {
-                        let middle = (
-                            f64::from(r.left + r.right) / 2.0,
-                            f64::from(r.top + r.bottom) / 2.0,
-                        );
-                        if !found.contains(&middle) {
-                            found.push(middle);
+                        let known = seen
+                            .iter()
+                            .any(|s| uia.CompareElements(s, &element).is_ok_and(|b| b.as_bool()));
+                        if !known {
+                            found.push((
+                                f64::from(r.left + r.right) / 2.0,
+                                f64::from(r.top + r.bottom) / 2.0,
+                            ));
+                            seen.push(element);
                         }
                     }
                 }
