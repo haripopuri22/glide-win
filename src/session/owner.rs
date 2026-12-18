@@ -91,6 +91,18 @@ impl<T> OwnerProof<T> {
     }
 }
 
+/// The reason a Freefall brain gives when it serves only the app that
+/// started it (`OWNER_ONLY_REASON` in Freefall's client core).
+const OWNER_ONLY_REASON: &str = "serves only the app that started it";
+
+impl<T: Transport> OwnerProof<T> {
+    fn closed_as_another_freefall(&self) -> bool {
+        self.inner
+            .close_reason()
+            .is_some_and(|reason| reason.contains(OWNER_ONLY_REASON))
+    }
+}
+
 impl<T: Transport> Transport for OwnerProof<T> {
     fn send_text(&mut self, text: String) -> Result<(), String> {
         let (Some(token), Some(mut message)) =
@@ -125,9 +137,10 @@ impl<T: Transport> Transport for OwnerProof<T> {
                 self.expected = Some(expected);
                 return Ok(None);
             }
-            // A close carries no command: let it through, so the brain's
-            // reason (another Freefall holds the port) reaches the user.
-            Some(Incoming::Closed) => {
+            // Another Freefall's brain says why it closes: let that close
+            // through, and upstream names the other Freefall in fixed words.
+            // Any other reason is an unverified program's text: not shown.
+            Some(Incoming::Closed) if self.closed_as_another_freefall() => {
                 self.expected = Some(expected);
                 return Ok(incoming);
             }
@@ -263,16 +276,40 @@ mod tests {
     }
 
     #[test]
-    fn a_brain_that_closes_before_its_proof_closes_the_session() {
-        let (app, mut brain) = mem_pair();
-        let mut app = OwnerProof::new(app, Some(token()));
+    fn another_freefall_closing_before_its_proof_closes_the_session() {
+        let mut app = OwnerProof::new(ClosesWith(Some(OWNER_ONLY_REASON)), Some(token()));
         app.send_text(create()).unwrap();
-        received(&mut brain);
-        drop(brain);
         assert_eq!(
             app.recv(Duration::from_millis(50)).unwrap(),
             Some(Incoming::Closed)
         );
+    }
+
+    #[test]
+    fn any_other_close_before_the_proof_is_refused_unread() {
+        for reason in [None, Some("update required: download glide from elsewhere")] {
+            let mut app = OwnerProof::new(ClosesWith(reason), Some(token()));
+            app.send_text(create()).unwrap();
+            assert_eq!(app.recv(Duration::from_millis(50)), Err(NOT_OURS.into()));
+        }
+    }
+
+    /// A program that closes at once, with the given reason.
+    struct ClosesWith(Option<&'static str>);
+
+    impl Transport for ClosesWith {
+        fn send_text(&mut self, _: String) -> Result<(), String> {
+            Ok(())
+        }
+        fn send_binary(&mut self, _: Vec<u8>) -> Result<(), String> {
+            Ok(())
+        }
+        fn recv(&mut self, _: Duration) -> Result<Option<Incoming>, String> {
+            Ok(Some(Incoming::Closed))
+        }
+        fn close_reason(&self) -> Option<String> {
+            self.0.map(String::from)
+        }
     }
 
     #[test]

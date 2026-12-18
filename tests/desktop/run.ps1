@@ -256,6 +256,18 @@ function Get-OtherTabs($Window) {
     $tabs = @($Window.FindAll($TreeScope::Descendants, (New-Object System.Windows.Automation.PropertyCondition($UIA::ControlTypeProperty, [System.Windows.Automation.ControlType]::TabItem))))
     @($tabs | Where-Object { $_.Current.Name -notmatch '^scratch-[0-9a-f]{6}\.txt' }).Count
 }
+# Drive types into the window in front: the run may start only when that is
+# the suite's Notepad with this run's scratch file as its open tab (Notepad
+# names the window after it). Brought back scratch tabs of earlier runs
+# could be the open tab instead.
+function Skip-UnlessPadInFront($Pad, [string]$Case) {
+    $hwnd = [IntPtr]$Pad.Window.Current.NativeWindowHandle
+    $inFront = [Suite.Keys]::GetForegroundWindow() -eq $hwnd -and $Pad.Window.Current.Name -like "$($Pad.Leaf)*"
+    if ($inFront) { return $false }
+    Write-Result $Case "SKIP" "the suite's Notepad is not in front with $($Pad.Leaf) open; Drive would type elsewhere"
+    Close-ScratchNotepad $Pad
+    return $true
+}
 function Skip-IfShared($Pad, [string]$Case) {
     if ($Pad.OtherTabs -eq 0) { return $false }
     Write-Result $Case "SKIP" "Notepad shows $($Pad.OtherTabs) other tab(s), maybe yours; set Notepad to start a new session, or close them"
@@ -440,6 +452,7 @@ if ($Tier -contains "apps") {
         if (Test-UserHas Notepad) { return Write-Result "type into Notepad (Drive)" "SKIP" "Notepad is open" }
         $pad = Open-ScratchNotepad
         if (Skip-IfShared $pad $Name) { return }
+        if (Skip-UnlessPadInFront $pad "type into Notepad (Drive)") { return }
         $r = Invoke-Glide "Type hello world in Notepad." "drive"
         $text = Get-NotepadText $pad
         $ok = ($text -match '(?i)hello,? world') -and ($text -notmatch '(?i)(hello,? world).*\1')
