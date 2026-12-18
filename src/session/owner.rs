@@ -125,6 +125,9 @@ impl<T: Transport> Transport for OwnerProof<T> {
                 self.expected = Some(expected);
                 return Ok(None);
             }
+            // A close carries no command: let it through, so the brain's
+            // reason (another Freefall holds the port) reaches the user.
+            Some(Incoming::Closed) => return Ok(incoming),
             Some(Incoming::Text(text)) => message_of_type(text, "session.created"),
             Some(_) => None,
         };
@@ -254,6 +257,19 @@ mod tests {
         let command = json!({"type": "commands", "ts": 0, "data": {"lines": ["click 1 1"]}});
         brain.send_text(command.to_string()).unwrap();
         assert!(app.recv(Duration::from_millis(50)).is_err());
+    }
+
+    #[test]
+    fn a_brain_that_closes_before_its_proof_closes_the_session() {
+        let (app, mut brain) = mem_pair();
+        let mut app = OwnerProof::new(app, Some(token()));
+        app.send_text(create()).unwrap();
+        received(&mut brain);
+        drop(brain);
+        assert_eq!(
+            app.recv(Duration::from_millis(50)).unwrap(),
+            Some(Incoming::Closed)
+        );
     }
 
     #[test]

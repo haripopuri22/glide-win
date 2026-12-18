@@ -1,0 +1,32 @@
+diff --git a/src/freefall/brain/loop.py b/src/freefall/brain/loop.py
+index 665557b..eb4460c 100644
+--- a/src/freefall/brain/loop.py
++++ b/src/freefall/brain/loop.py
+@@ -371,6 +371,10 @@ class CommandSink(Protocol):
+     def release_all(self) -> list[OSEvent]: ...
+ 
+ 
++# glide-win: empty planner replies a task survives before it stops.
++EMPTY_REPLIES_TOLERATED = 2
++
++
+ class Brain:
+     # A mutating line, or a line a `point` returns, that is denied, declined
+     # or fails stops the run (public #296): the lines after it were planned
+@@ -1935,7 +1939,15 @@ class Brain:
+                 elif not guard.text.strip() and not self._stopping():
+                     # A stream of role or usage events can end normally. Sending
+                     # the screen again with command feedback would waste a turn.
+-                    raise ProviderError("the planner returned no text")
++                    # glide-win: some models (gpt-6-luna, about one turn in nine
++                    # in glide's suite) send an empty reply now and then and plan
++                    # fine on the next turn, as 0.2.0 let them; only a task whose
++                    # replies keep coming back empty stops here.
++                    self._empty_replies = getattr(self, "_empty_replies", 0) + 1
++                    if self._empty_replies > EMPTY_REPLIES_TOLERATED:
++                        raise ProviderError("the planner returned no text")
++                    self.print("the planner returned no text; planning again")
++                    self._log("empty_reply", turn=turn, count=self._empty_replies)
+                 elif getattr(getattr(self.provider, "timing", None), "truncated", False) and parser.buffer.strip():
+                     # The reply stopped at the token limit in the middle of a
+                     # line: `click 640 300` cut to `click 640 3` is a valid

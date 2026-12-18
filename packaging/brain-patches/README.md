@@ -5,6 +5,11 @@ contributors) from https://github.com/walidboulanouar/freefall at the
 commit pinned in Cargo.toml, with these patches applied in name order by
 `packaging/bundle-brain.ps1`:
 
+- `empty-reply-retry.patch`: an empty planner reply ends the task only
+  after the third in one task; before that the brain plans again. Freefall
+  0.3.0 stops a task on the first empty reply; gpt-6-luna sends one about
+  one turn in nine in glide's suite (14 of 131 turns) and plans fine on the
+  next, as 0.2.0 let it.
 - `focus-report-wait.patch`: a keyboard line (typed text with a space,
   Return) that would ask only because nothing names the focused element
   waits up to 2.5 s for the client's focus report and is judged again with
