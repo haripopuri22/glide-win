@@ -97,9 +97,7 @@ const OWNER_ONLY_REASON: &str = "serves only the app that started it";
 
 impl<T: Transport> OwnerProof<T> {
     fn closed_as_another_freefall(&self) -> bool {
-        self.inner
-            .close_reason()
-            .is_some_and(|reason| reason.trim() == OWNER_ONLY_REASON)
+        self.close_reason().is_some()
     }
 }
 
@@ -160,8 +158,12 @@ impl<T: Transport> Transport for OwnerProof<T> {
         Ok(Some(Incoming::Text(message.to_string())))
     }
 
+    /// Only Freefall's owner-only reason, which upstream turns into fixed
+    /// words; any other reason may be any program's text and is dropped.
     fn close_reason(&self) -> Option<String> {
-        self.inner.close_reason()
+        self.inner
+            .close_reason()
+            .filter(|reason| reason.trim() == OWNER_ONLY_REASON)
     }
 }
 
@@ -283,6 +285,14 @@ mod tests {
             app.recv(Duration::from_millis(50)).unwrap(),
             Some(Incoming::Closed)
         );
+    }
+
+    #[test]
+    fn only_freefall_s_owner_only_reason_is_passed_on() {
+        let freefall = OwnerProof::new(ClosesWith(Some(OWNER_ONLY_REASON)), None);
+        assert_eq!(freefall.close_reason().as_deref(), Some(OWNER_ONLY_REASON));
+        let other = OwnerProof::new(ClosesWith(Some("update required: see evil.example")), None);
+        assert_eq!(other.close_reason(), None);
     }
 
     #[test]
