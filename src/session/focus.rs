@@ -14,7 +14,8 @@
 //! controls (a browser page, a WPF form) cannot say which of them has focus,
 //! so it is not reported and the gate asks. Before the task clicks anything,
 //! the keys go to the app's only text field, when it has exactly one
-//! (Notepad's editor), and that field is the report.
+//! (Notepad's editor) and keeps no keyboard focus elsewhere, and that field
+//! is the report.
 
 use freefall_client_core::Focus;
 
@@ -62,11 +63,15 @@ mod windows_impl {
     use freefall_client_core::privacy::TargetBinding;
     use freefall_windows::win::probe;
     use freefall_windows::winlist;
+    use windows::Win32::Foundation::HWND;
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
     use windows::Win32::System::Variant::VARIANT;
     use windows::Win32::UI::Accessibility::{
         CUIAutomation, IUIAutomation, IUIAutomationElement, TreeScope_Descendants,
         UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GUITHREADINFO, GetGUIThreadInfo, GetWindowThreadProcessId,
     };
 
     use super::super::background_typing::control_at;
@@ -111,14 +116,39 @@ mod windows_impl {
 
     /// The middle of the bound app's only visible text field: where
     /// Background types before the task clicks anything. None when the app
-    /// has none or several, or when the control at that point is not the
-    /// field itself (keys sent there would be lost).
+    /// has none or several (a password box counts), when it keeps keyboard
+    /// focus on another control (its Tab or Return belongs there), or when
+    /// the control at that point is not the field itself (keys sent there
+    /// would be lost).
     pub fn sole_text_field(target: TargetBinding) -> Option<(f64, f64)> {
         let middle = super::only_one(text_fields(target).ok()?)?;
+        let (control, _) = control_at(target, middle).ok()?;
+        if !focus_is_free_or(control) {
+            return None;
+        }
         clicked_control(Some(target), Some(middle)).map(|_| middle)
     }
 
-    /// The middles of the visible text fields in the target's own windows.
+    /// The control's app keeps no keyboard focus, or keeps it on this
+    /// control. An app behind another window usually keeps none.
+    fn focus_is_free_or(control: HWND) -> bool {
+        // SAFETY: plain queries on a window of the bound app.
+        unsafe {
+            let thread = GetWindowThreadProcessId(control, None);
+            let mut info = GUITHREADINFO {
+                cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+                ..Default::default()
+            };
+            if GetGUIThreadInfo(thread, &mut info).is_err() {
+                return true;
+            }
+            info.hwndFocus.is_invalid() || info.hwndFocus == control
+        }
+    }
+
+    /// The middles of the visible, enabled, writable text fields in the
+    /// target's own windows, each once (a dialog is found from its owner
+    /// window too).
     fn text_fields(target: TargetBinding) -> windows::core::Result<Vec<(f64, f64)>> {
         // SAFETY: COM calls on this thread, as in `focused`; each window is
         // the target's, checked below.
@@ -151,17 +181,24 @@ mod windows_impl {
                         continue;
                     };
                     let visible = element.CurrentIsOffscreen().is_ok_and(|o| !o.as_bool());
-                    let is_field = describe(&element).is_some_and(|f| f.role == "field");
+                    let enabled = element.CurrentIsEnabled().is_ok_and(|e| e.as_bool());
+                    let is_field = describe(&element)
+                        .is_some_and(|f| super::reports_as_typing_target(&f.role));
                     if visible
+                        && enabled
                         && is_field
+                        && writable(&element)
                         && let Ok(r) = element.CurrentBoundingRectangle()
                         && r.right > r.left
                         && r.bottom > r.top
                     {
-                        found.push((
+                        let middle = (
                             f64::from(r.left + r.right) / 2.0,
                             f64::from(r.top + r.bottom) / 2.0,
-                        ));
+                        );
+                        if !found.contains(&middle) {
+                            found.push(middle);
+                        }
                     }
                 }
             }

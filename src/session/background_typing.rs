@@ -220,18 +220,37 @@ pub trait Control {
     fn sole_text_field(&mut self, target: TargetBinding) -> Option<(f64, f64)>;
 }
 
-/// Where the task last clicked, shared with the focus report: Background's
-/// typing goes to the control there.
+/// Where Background's typing goes, shared with the focus report so the gate
+/// is told of the place the keys reach: the control the task last clicked,
+/// or before any click the app's only text field. The field is looked up
+/// once per task, so the report and the keys never disagree and a large app
+/// is not searched for every batch.
 #[derive(Clone, Default)]
-pub struct LastClick(Arc<Mutex<Option<(f64, f64)>>>);
+pub struct TypingPoint(Arc<Mutex<Places>>);
 
-impl LastClick {
-    pub fn get(&self) -> Option<(f64, f64)> {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+#[derive(Default)]
+struct Places {
+    clicked: Option<(f64, f64)>,
+    /// None until looked up; then the field's point, if the app has one.
+    only_field: Option<Option<(f64, f64)>>,
+}
+
+impl TypingPoint {
+    /// The point typing goes to; `find_field` runs at most once a task.
+    pub fn get(&self, find_field: impl FnOnce() -> Option<(f64, f64)>) -> Option<(f64, f64)> {
+        let mut places = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if places.clicked.is_some() {
+            return places.clicked;
+        }
+        *places.only_field.get_or_insert_with(find_field)
     }
 
-    fn set(&self, at: Option<(f64, f64)>) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = at;
+    fn clicked(&self) -> Option<(f64, f64)> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clicked
+    }
+
+    fn set_clicked(&self, at: Option<(f64, f64)>) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clicked = at;
     }
 }
 
@@ -239,7 +258,7 @@ impl LastClick {
 pub struct BackgroundTyping<C> {
     inner: Box<dyn Input>,
     control: C,
-    clicked: LastClick,
+    point: TypingPoint,
 }
 
 impl<C: Control> BackgroundTyping<C> {
@@ -247,13 +266,13 @@ impl<C: Control> BackgroundTyping<C> {
         Self {
             inner,
             control,
-            clicked: LastClick::default(),
+            point: TypingPoint::default(),
         }
     }
 
     /// Where typing goes next, for the focus report.
-    pub fn last_click(&self) -> LastClick {
-        self.clicked.clone()
+    pub fn typing_point(&self) -> TypingPoint {
+        self.point.clone()
     }
 
     fn type_into_clicked(
@@ -288,7 +307,7 @@ impl<C: Control> Input for BackgroundTyping<C> {
         if let (Mode::Background, Some(target)) = (mode, target) {
             if let Some((at, buttons)) = click(events) {
                 self.control.send(target, at, &buttons)?;
-                self.clicked.set(Some(at));
+                self.point.set_clicked(Some(at));
                 return Ok("background-control");
             }
             if let Some((at, turns)) = scroll(events) {
@@ -296,17 +315,15 @@ impl<C: Control> Input for BackgroundTyping<C> {
                 return Ok("background-control");
             }
             if let Some(keys) = typing {
-                let at = self
-                    .clicked
-                    .get()
-                    .or_else(|| self.control.sole_text_field(target));
-                if let Some(at) = at {
+                let control = &mut self.control;
+                if let Some(at) = self.point.get(|| control.sole_text_field(target)) {
                     return self.type_into_clicked(&keys, target, at);
                 }
             }
         }
         let posted = self.inner.post(events, mode, target)?;
-        self.clicked.set(last_click(events, self.clicked.get()));
+        self.point
+            .set_clicked(last_click(events, self.point.clicked()));
         Ok(posted)
     }
 
@@ -683,6 +700,21 @@ mod tests {
         );
         assert_eq!(passed.get(), 0);
         assert_eq!(log.borrow()[0].0, (30.0, 20.0));
+    }
+
+    #[test]
+    fn the_only_text_field_is_looked_up_once_a_task() {
+        let point = TypingPoint::default();
+        let looked = std::cell::Cell::new(0);
+        let find = || {
+            looked.set(looked.get() + 1);
+            None
+        };
+        assert_eq!(point.get(find), None);
+        assert_eq!(point.get(find), None);
+        assert_eq!(looked.get(), 1);
+        point.set_clicked(Some((3.0, 4.0)));
+        assert_eq!(point.get(find), Some((3.0, 4.0)));
     }
 
     #[test]

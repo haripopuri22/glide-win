@@ -87,11 +87,11 @@ fn start(
     ));
     // Multitask: Background typing reaches the control it clicked, while
     // the user keeps working in another app.
-    let mut background_click = None;
+    let mut typing_point = None;
     if a.mode == Mode::Background && target.is_some() {
         let input = std::mem::replace(&mut backends.input, Box::new(NoInput));
         let typing = BackgroundTyping::new(input, WindowControl);
-        background_click = Some(typing.last_click());
+        typing_point = Some(typing.typing_point());
         backends.input = Box::new(typing);
     }
     // Only modes that act post input; a missing overlay never stops a task.
@@ -137,11 +137,9 @@ fn start(
     let mut client = Client::new(config, connection.clone(), backends);
     // The focus the gate is told of is where the keys go: in Background, the
     // control last clicked, or before a click the app's only text field.
-    match background_click {
-        Some(clicked) => client.set_focus_reader(Box::new(move |target| {
-            let at = clicked
-                .get()
-                .or_else(|| target.and_then(super::focus::sole_text_field));
+    match typing_point {
+        Some(point) => client.set_focus_reader(Box::new(move |target| {
+            let at = point.get(|| target.and_then(super::focus::sole_text_field));
             super::focus::clicked_control(target, at)
         })),
         None => client.set_focus_reader(Box::new(super::focus::focused)),
