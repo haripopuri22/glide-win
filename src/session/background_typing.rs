@@ -195,11 +195,22 @@ fn typing_only(events: &[PlannedEvent]) -> Option<Vec<PlannedEvent>> {
     (only_keys && keys.iter().any(is_typing)).then_some(keys)
 }
 
-/// Only text and pauses: no key that could press or move something.
-fn is_plain_text(events: &[PlannedEvent]) -> bool {
-    events
+/// The messages for a batch of keys, with this keyboard's layout.
+fn key_messages(events: &[PlannedEvent]) -> Result<Vec<Message>, String> {
+    messages(events, |key| {
+        Ok(match freefall_windows::keys::virtual_key(key)? {
+            freefall_windows::keys::Vk::Code(code) => Ok(code),
+            freefall_windows::keys::Vk::NeedsLayout(ch) => Err(ch),
+        })
+    })
+}
+
+/// Only characters and edit commands: nothing a key press could press or
+/// move elsewhere.
+fn only_text(messages: &[Message]) -> bool {
+    messages
         .iter()
-        .all(|e| matches!(e, PlannedEvent::Unicode { .. } | PlannedEvent::Sleep { .. }))
+        .all(|m| matches!(m, Message::Char(_) | Message::Edit(_)))
 }
 
 /// Where the task last pressed the mouse, after these events.
@@ -234,9 +245,9 @@ pub trait Control {
 /// before any click the app's only text field. The focus report looks the
 /// field up (once a frame, after the element table) and the keys go only
 /// to the field it reported, so the gate always judges where the keys go.
-/// Both belong to one app: a task that moves to another app starts afresh.
+/// Each app the task works in keeps its own.
 #[derive(Clone, Default)]
-pub struct TypingPoint(Arc<Mutex<Places>>);
+pub struct TypingPoint(Arc<Mutex<Apps>>);
 
 /// A text field found for typing: a point in it, and its control (a
 /// window handle), so the keys reach that very control and no other.
@@ -246,16 +257,17 @@ pub struct Field {
     pub control: isize,
 }
 
-/// Said when the field the gate judged is gone by the time its keys come.
-/// Said for keys other than text before a click: only text goes to the
-/// app's only field unasked, since a Return or Tab may belong elsewhere.
-const CLICK_FIRST: &str = "bad_command: in background mode, before any click only text goes to the app's text field; click the control first to press other keys";
+/// Said for keys other than text before a click: only text and the edit
+/// shortcuts go to the app's only field unasked, since a Return or Tab key
+/// may belong elsewhere. (Text holding a newline or tab is still text: as a
+/// character posted to the field it cannot press a dialog's button.)
+const CLICK_FIRST: &str = "bad_command: in background mode, before any click only text and ctrl+a/c/v/x/z go to the app's text field; click the control first to press other keys";
 
+/// Said when the field the gate judged is gone by the time its keys come.
 const FIELD_GONE: &str = "focus_changed: the text field reported for these keys is gone (a dialog took the focus, or the window moved); nothing was typed";
 
 #[derive(Default)]
 struct Places {
-    app: Option<u32>,
     clicked: Option<(f64, f64)>,
     reported_field: Option<Field>,
     /// The task pressed or focused an element since its last click: the
@@ -263,15 +275,12 @@ struct Places {
     acted_on_element: bool,
 }
 
-impl Places {
-    fn of(&mut self, app: u32) -> &mut Self {
-        if self.app != Some(app) {
-            *self = Places {
-                app: Some(app),
-                ..Places::default()
-            };
-        }
-        self
+#[derive(Default)]
+struct Apps(std::collections::HashMap<u32, Places>);
+
+impl Apps {
+    fn of(&mut self, app: u32) -> &mut Places {
+        self.0.entry(app).or_default()
     }
 }
 
@@ -343,7 +352,7 @@ impl TypingPoint {
         places.clicked = at;
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Places> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Apps> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
@@ -377,8 +386,11 @@ impl Accessibility for ElementActions {
         element: &AxElement,
         action: &AxAction,
     ) -> Result<&'static str, String> {
-        self.point.element_acted(target.pid);
-        self.inner.act(target, element, action)
+        let acted = self.inner.act(target, element, action);
+        if acted.is_ok() {
+            self.point.element_acted(target.pid);
+        }
+        acted
     }
 }
 
@@ -401,22 +413,6 @@ impl<C: Control> BackgroundTyping<C> {
     /// Where typing goes next, for the focus report.
     pub fn typing_point(&self) -> TypingPoint {
         self.point.clone()
-    }
-
-    fn type_into_clicked(
-        &mut self,
-        events: &[PlannedEvent],
-        target: TargetBinding,
-        at: (f64, f64),
-    ) -> Result<&'static str, String> {
-        let messages = messages(events, |key| {
-            Ok(match freefall_windows::keys::virtual_key(key)? {
-                freefall_windows::keys::Vk::Code(code) => Ok(code),
-                freefall_windows::keys::Vk::NeedsLayout(ch) => Err(ch),
-            })
-        })?;
-        self.control.send(target, at, &messages)?;
-        Ok("background-control")
     }
 }
 
@@ -443,13 +439,15 @@ impl<C: Control> Input for BackgroundTyping<C> {
                 return Ok("background-control");
             }
             if let Some(keys) = typing {
+                let messages = key_messages(&keys);
+                let text_only = messages.as_deref().is_ok_and(only_text);
                 let control = &mut self.control;
-                let plain_text = is_plain_text(&keys);
                 let at = self
                     .point
-                    .for_keys(target.pid, plain_text, |at| control.field_at(target, at))?;
+                    .for_keys(target.pid, text_only, |at| control.field_at(target, at))?;
                 if let Some(at) = at {
-                    return self.type_into_clicked(&keys, target, at);
+                    self.control.send(target, at, &messages?)?;
+                    return Ok("background-control");
                 }
             }
         }
@@ -916,10 +914,11 @@ mod tests {
             Ok(Some((1.0, 1.0))),
             "after a click, any key"
         );
-        assert!(is_plain_text(&[PlannedEvent::Unicode { text: "a".into() }]));
-        assert!(!is_plain_text(&[PlannedEvent::KeyDown {
-            key: "return".into()
-        }]));
+        assert!(only_text(&[
+            Message::Char('a' as u16),
+            Message::Edit(EditCommand::SelectAll)
+        ]));
+        assert!(!only_text(&[Message::KeyDown(0x0D)]), "a Return key");
     }
 
     #[test]
@@ -943,18 +942,22 @@ mod tests {
     }
 
     #[test]
-    fn another_app_starts_afresh() {
+    fn each_app_keeps_its_own_place() {
         let point = TypingPoint::default();
         point.set_clicked(7, Some((3.0, 4.0)));
-        point.report(7, || Some(field_at((5.0, 6.0))));
         assert_eq!(
             point.for_keys(8, true, |_| Some(77)),
             Ok(None),
-            "not app 7's click or field"
+            "not app 7's click"
         );
         assert_eq!(
             point.report(8, || Some(field_at((1.0, 2.0)))),
             Some((1.0, 2.0))
+        );
+        assert_eq!(
+            point.for_keys(7, true, |_| None),
+            Ok(Some((3.0, 4.0))),
+            "back in app 7"
         );
     }
 
