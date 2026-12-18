@@ -30,9 +30,10 @@ fn options(client: &[String]) -> Result<Args, String> {
 }
 
 /// The parser's reason with glide app's usage, or the usage alone for an
-/// unknown argument (the parser's own usage names options glide app lacks).
+/// unknown argument or --help (the parser's own usage names options glide
+/// app lacks).
 fn explained(error: &str) -> String {
-    if error.starts_with("unknown argument") {
+    if error.starts_with("unknown argument") || error.starts_with("usage:") {
         APP_USAGE.to_string()
     } else {
         format!("{}\n{APP_USAGE}", error.lines().next().unwrap_or(error))
@@ -74,5 +75,6 @@ mod tests {
             "{refused}"
         );
         assert!(refused.ends_with(APP_USAGE), "{refused}");
+        assert_eq!(options(&words(&["--help"])), Err(APP_USAGE.to_string()));
     }
 }

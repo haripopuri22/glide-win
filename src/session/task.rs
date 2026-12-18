@@ -53,6 +53,10 @@ impl<T: Transport> Transport for Shared<T> {
     fn recv(&mut self, timeout: Duration) -> Result<Option<Incoming>, String> {
         self.with(|t| t.recv(timeout))
     }
+
+    fn close_reason(&self) -> Option<String> {
+        self.0.lock().ok()?.close_reason()
+    }
 }
 
 /// Send a recording (24 kHz mono PCM16) and mark its end, which asks the
@@ -150,7 +154,7 @@ fn wait_for_task<T: Transport>(
         }
         match event {
             Some(BrainEvent::Error(e)) if spoken && !heard => return Err(e.message),
-            Some(BrainEvent::Error(e)) if !heard && REFUSED_REQUEST.contains(&e.code.as_str()) => {
+            Some(BrainEvent::Error(e)) if REFUSED_REQUEST.contains(&e.code.as_str()) => {
                 return Err(e.message);
             }
             Some(BrainEvent::TaskUpdated(task)) => {
@@ -545,6 +549,30 @@ mod tests {
     #[test]
     fn a_typed_task_the_brain_refuses_ends_with_its_words() {
         let (mut client, mut connection, mut brain) = session();
+        brain_says(
+            &mut brain,
+            "error",
+            json!({"code": "dry_run_only", "message": "The demo model only runs in dry run."}),
+        );
+        let outcome = run_task(
+            &mut client,
+            &mut connection,
+            "s_1",
+            Ask::Text("open notepad"),
+            Duration::from_secs(5),
+            |_| {},
+        );
+        assert_eq!(outcome, Err("The demo model only runs in dry run.".into()));
+    }
+
+    #[test]
+    fn a_refusal_after_a_task_update_still_ends_the_wait() {
+        let (mut client, mut connection, mut brain) = session();
+        brain_says(
+            &mut brain,
+            ev::TASK_UPDATED,
+            json!({"task_id": 1, "state": "pending", "title": "open notepad"}),
+        );
         brain_says(
             &mut brain,
             "error",

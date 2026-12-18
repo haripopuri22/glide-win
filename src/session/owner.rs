@@ -140,6 +140,10 @@ impl<T: Transport> Transport for OwnerProof<T> {
         }
         Ok(Some(Incoming::Text(message.to_string())))
     }
+
+    fn close_reason(&self) -> Option<String> {
+        self.inner.close_reason()
+    }
 }
 
 fn message_of_type(text: &str, kind: &str) -> Option<Value> {
