@@ -134,8 +134,27 @@ mod windows_impl {
     /// another control.
     pub fn field_at(target: TargetBinding, at: (f64, f64)) -> Option<isize> {
         let (control, _) = control_at(target, at).ok()?;
-        let is_field = clicked_control(Some(target), Some(at)).is_some_and(|f| f.role == "field");
-        (focus_is_free_or(control) && is_field).then_some(control.0 as isize)
+        // SAFETY: COM calls on this thread, as in `focused`.
+        let usable = unsafe {
+            let uia: IUIAutomation =
+                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+            takes_typing(&uia.ElementFromHandle(control).ok()?, false)
+        };
+        (usable && focus_is_free_or(control)).then_some(control.0 as isize)
+    }
+
+    /// The element is a field typing reaches: enabled and writable, and a
+    /// plain text field (or, with `secure_too`, a password box as well).
+    fn takes_typing(element: &IUIAutomationElement, secure_too: bool) -> bool {
+        let role = describe(element).map(|f| f.role);
+        let field = match role.as_deref() {
+            Some("field") => true,
+            Some("secure field") => secure_too,
+            _ => false,
+        };
+        // SAFETY: plain property reads of a live element.
+        let enabled = unsafe { element.CurrentIsEnabled() }.is_ok_and(|e| e.as_bool());
+        field && enabled && writable(element)
     }
 
     /// The control's app keeps no keyboard focus, or keeps it on this
@@ -192,13 +211,9 @@ mod windows_impl {
                         continue;
                     };
                     let visible = element.CurrentIsOffscreen().is_ok_and(|o| !o.as_bool());
-                    let enabled = element.CurrentIsEnabled().is_ok_and(|e| e.as_bool());
-                    let is_field = describe(&element)
-                        .is_some_and(|f| super::reports_as_typing_target(&f.role));
+                    // A password box counts, so a login form is two fields.
                     if visible
-                        && enabled
-                        && is_field
-                        && writable(&element)
+                        && takes_typing(&element, true)
                         && let Ok(r) = element.CurrentBoundingRectangle()
                         && r.right > r.left
                         && r.bottom > r.top
