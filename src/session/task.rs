@@ -15,6 +15,8 @@ use freefall_client_core::media::{self, MediaKind};
 use freefall_client_core::protocol::{BrainEvent, encode, ev};
 use freefall_client_core::transport::{Incoming, Transport};
 
+use super::frame_clock::FrameClock;
+
 /// Audio goes out in pieces of this many bytes: half a second each.
 const PIECE: usize = 24_000;
 /// Event ids glide sends start here, far from the client's own (1, 2, ...).
@@ -136,7 +138,9 @@ fn wait_for_task<T: Transport>(
     printed: &mut Printed,
     output: &mut impl FnMut(String),
 ) -> Result<(), String> {
-    let mut last_frame = Duration::ZERO;
+    let mut frames = FrameClock::new(Duration::from_secs(1));
+    frames.tried(Duration::ZERO);
+    let mut ran = client.results.len();
     let mut heard = false;
     loop {
         printed.print_new(client, output);
@@ -149,6 +153,9 @@ fn wait_for_task<T: Transport>(
             return Ok(());
         }
         let event = client.pump(remaining.min(Duration::from_millis(100)))?;
+        if acted_since(client, &mut ran) {
+            frames.acted(elapsed());
+        }
         if client.stopped() {
             return Ok(());
         }
@@ -174,11 +181,18 @@ fn wait_for_task<T: Transport>(
         if now >= budget {
             return Err(TIMED_OUT.into());
         }
-        if now.saturating_sub(last_frame) >= Duration::from_secs(1) {
+        if frames.due(now) {
             client.capture_once()?;
-            last_frame = elapsed();
+            frames.tried(elapsed());
         }
     }
+}
+
+/// Whether commands ran since `ran` results: those after a `wait` run in a
+/// later pump than the one that brought them. Moves `ran` up to now.
+fn acted_since<T: Transport>(client: &Client<T>, ran: &mut usize) -> bool {
+    let now = client.results.len();
+    std::mem::replace(ran, now) < now
 }
 
 /// Stay the brain's app, as Freefall's Mac app does, until `keep_going`
@@ -232,7 +246,10 @@ fn answer_while<T: Transport>(
     printed: &mut Printed,
     output: &mut impl FnMut(String),
 ) -> Result<(), String> {
-    let mut last_try = Instant::now();
+    let start = Instant::now();
+    let mut frames = FrameClock::new(frame_every);
+    frames.tried(Duration::ZERO);
+    let mut ran = client.results.len();
     let mut last_frame = Instant::now();
     let mut last_error: Option<String> = None;
     while keep_going() {
@@ -241,14 +258,17 @@ fn answer_while<T: Transport>(
             return Ok(());
         }
         client.pump(Duration::from_millis(100))?;
+        if acted_since(client, &mut ran) {
+            frames.acted(start.elapsed());
+        }
         printed.print_new(client, output);
         if client.stopped() {
             return Ok(());
         }
-        if last_try.elapsed() < frame_every {
+        if !frames.due(start.elapsed()) {
             continue;
         }
-        last_try = Instant::now();
+        frames.tried(start.elapsed());
         // A failed grab (a monitor change, a locked screen) is passing:
         // said once, then tried again.
         match client.capture_once() {
