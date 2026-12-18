@@ -14,7 +14,7 @@ use freefall_windows::{CLIENT_NAME, disclosure, win};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use super::background_typing::{BackgroundTyping, WindowControl};
+use super::background_typing::{BackgroundTyping, ElementActions, WindowControl};
 use super::confirm::{Confirming, ask_in_a_box, ignore_answer_clicks};
 use super::editable_documents::{self, EditableDocuments};
 use super::fresh_capture::FreshCapture;
@@ -87,11 +87,13 @@ fn start(
     ));
     // Multitask: Background typing reaches the control it clicked, while
     // the user keeps working in another app.
-    let mut background_click = None;
+    let mut typing_point = None;
     if a.mode == Mode::Background && target.is_some() {
         let input = std::mem::replace(&mut backends.input, Box::new(NoInput));
         let typing = BackgroundTyping::new(input, WindowControl);
-        background_click = Some(typing.last_click());
+        let ax = std::mem::replace(&mut backends.ax, Box::new(NoAx));
+        backends.ax = Box::new(ElementActions::new(ax, typing.typing_point()));
+        typing_point = Some(typing.typing_point());
         backends.input = Box::new(typing);
     }
     // Only modes that act post input; a missing overlay never stops a task.
@@ -136,10 +138,14 @@ fn start(
     ));
     let mut client = Client::new(config, connection.clone(), backends);
     // The focus the gate is told of is where the keys go: in Background, the
-    // control last clicked.
-    match background_click {
-        Some(clicked) => client.set_focus_reader(Box::new(move |target| {
-            super::focus::clicked_control(target, clicked.get())
+    // control last clicked, or before a click the app's only text field.
+    match typing_point {
+        Some(point) => client.set_focus_reader(Box::new(move |target| {
+            let Some(bound) = target else {
+                return super::focus::focused(target);
+            };
+            let at = point.report(bound.pid, || super::focus::sole_text_field(bound));
+            super::focus::clicked_control(target, at)
         })),
         None => client.set_focus_reader(Box::new(super::focus::focused)),
     }

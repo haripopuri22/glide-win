@@ -491,6 +491,21 @@ if ($Tier -contains "apps") {
         Stop-Fixture $fx; Close-ScratchNotepad $pad
     }
 
+    Case "multitask: glide types in Notepad behind the user's app, unasked to click" {
+        if (Test-UserHas Notepad) { return Write-Result "multitask, no click" "SKIP" "Notepad is open" }
+        $pad = Open-ScratchNotepad
+        if (Skip-IfShared $pad $Name) { return }
+        # The user's own app in front; the task does not say where to click,
+        # so the keys go to Notepad's only text field.
+        $fx = Start-Fixture
+        Set-FixtureFocus $fx
+        $r = Invoke-Glide "Type hello world in Notepad." "background" "notepad"
+        $text = Get-NotepadText $pad
+        $ok = ($text -match '(?i)hello,? world') -and ($text -notmatch '(?i)(hello,? world).*\1') -and (Get-Refused $r).Count -eq 0
+        Write-Result "multitask (Background, no click asked)" $(if ($ok) { "PASS" } else { "FAIL" }) "notepad '$text' (once); refused: $((Get-Refused $r) -join ' | '); $(Get-Summary $r)"
+        Stop-Fixture $fx; Close-ScratchNotepad $pad
+    }
+
     Case "several apps in one task" {
         if ((Test-UserHas Notepad) -or (Test-UserHas CalculatorApp)) { return Write-Result "several apps in one task" "SKIP" "Notepad or Calculator is open" }
         $pad = Open-ScratchNotepad
