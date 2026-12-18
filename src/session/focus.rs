@@ -139,7 +139,8 @@ mod windows_impl {
     }
 
     /// The control's app keeps no keyboard focus, or keeps it on this
-    /// control. An app behind another window usually keeps none.
+    /// control. False when Windows cannot say: the keys might belong to
+    /// another control.
     fn focus_is_free_or(control: HWND) -> bool {
         // SAFETY: plain queries on a window of the bound app.
         unsafe {
@@ -149,7 +150,7 @@ mod windows_impl {
                 ..Default::default()
             };
             if GetGUIThreadInfo(thread, &mut info).is_err() {
-                return true;
+                return false;
             }
             info.hwndFocus.is_invalid() || info.hwndFocus == control
         }
@@ -170,16 +171,17 @@ mod windows_impl {
                 &of_type(UIA_EditControlTypeId.0)?,
                 &of_type(UIA_DocumentControlTypeId.0)?,
             )?;
-            let mut roots = Vec::new();
+            // Every top-level window of the app, its dialogs included: an
+            // owned dialog is not a UIA descendant of its owner.
+            let mut windows = Vec::new();
             for (hwnd, _) in winlist::paint_order(&probe::windows(), target) {
-                let (pid, root) = probe::owner_of(probe::hwnd(hwnd));
-                if pid == target.pid && !roots.contains(&root) {
-                    roots.push(root);
+                if probe::pid_of(probe::hwnd(hwnd)) == target.pid && !windows.contains(&hwnd) {
+                    windows.push(hwnd);
                 }
             }
             let mut found = Vec::new();
-            for root in roots {
-                let Ok(window) = uia.ElementFromHandle(probe::hwnd(root)) else {
+            for hwnd in windows {
+                let Ok(window) = uia.ElementFromHandle(probe::hwnd(hwnd)) else {
                     continue;
                 };
                 let Ok(all) = window.FindAll(TreeScope_Descendants, &text) else {
