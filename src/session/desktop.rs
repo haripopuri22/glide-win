@@ -136,10 +136,13 @@ fn start(
     ));
     let mut client = Client::new(config, connection.clone(), backends);
     // The focus the gate is told of is where the keys go: in Background, the
-    // control last clicked.
+    // control last clicked, or before a click the app's only text field.
     match background_click {
         Some(clicked) => client.set_focus_reader(Box::new(move |target| {
-            super::focus::clicked_control(target, clicked.get())
+            let at = clicked
+                .get()
+                .or_else(|| target.and_then(super::focus::sole_text_field));
+            super::focus::clicked_control(target, at)
         })),
         None => client.set_focus_reader(Box::new(super::focus::focused)),
     }

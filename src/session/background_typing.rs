@@ -7,7 +7,8 @@
 //! are lost: typing into Notepad behind another app did nothing.
 //!
 //! glide sends them to the control the task last clicked instead: the
-//! app's child window under that point. Clicks go the same way: to the
+//! app's child window under that point. Before any click, they go to the
+//! app's only text field, when it has exactly one. Clicks go the same way: to the
 //! app's control at the point, even when the user's own window covers it
 //! (Freefall's click goes to whatever window is on top there, and refuses
 //! when that isn't the app). It also gives the common text
@@ -214,6 +215,9 @@ pub trait Control {
         at: (f64, f64),
         messages: &[Message],
     ) -> Result<(), String>;
+
+    /// A point in the target's only text field, for typing before a click.
+    fn sole_text_field(&mut self, target: TargetBinding) -> Option<(f64, f64)>;
 }
 
 /// Where the task last clicked, shared with the focus report: Background's
@@ -291,8 +295,14 @@ impl<C: Control> Input for BackgroundTyping<C> {
                 self.control.send(target, at, &turns)?;
                 return Ok("background-control");
             }
-            if let (Some(at), Some(keys)) = (self.clicked.get(), typing) {
-                return self.type_into_clicked(&keys, target, at);
+            if let Some(keys) = typing {
+                let at = self
+                    .clicked
+                    .get()
+                    .or_else(|| self.control.sole_text_field(target));
+                if let Some(at) = at {
+                    return self.type_into_clicked(&keys, target, at);
+                }
             }
         }
         let posted = self.inner.post(events, mode, target)?;
@@ -439,6 +449,10 @@ impl Control for WindowControl {
         }
         Ok(())
     }
+
+    fn sole_text_field(&mut self, target: TargetBinding) -> Option<(f64, f64)> {
+        super::focus::sole_text_field(target)
+    }
 }
 
 #[cfg(test)]
@@ -502,12 +516,16 @@ mod tests {
     type Sends = Vec<((f64, f64), Vec<Message>)>;
 
     #[derive(Default)]
-    struct Sent(std::rc::Rc<std::cell::RefCell<Sends>>);
+    struct Sent(std::rc::Rc<std::cell::RefCell<Sends>>, Option<(f64, f64)>);
 
     impl Control for Sent {
         fn send(&mut self, _: TargetBinding, at: (f64, f64), m: &[Message]) -> Result<(), String> {
             self.0.borrow_mut().push((at, m.to_vec()));
             Ok(())
+        }
+
+        fn sole_text_field(&mut self, _: TargetBinding) -> Option<(f64, f64)> {
+            self.1
         }
     }
 
@@ -650,6 +668,37 @@ mod tests {
         ];
         assert!(click(&drag).is_none());
         assert!(click(&[PlannedEvent::MouseMove { x: 1.0, y: 1.0 }]).is_none());
+    }
+
+    #[test]
+    fn typing_before_any_click_goes_to_the_app_s_only_text_field() {
+        let sent = Sent(Default::default(), Some((30.0, 20.0)));
+        let log = sent.0.clone();
+        let passed = std::rc::Rc::new(std::cell::Cell::new(0));
+        let mut input = BackgroundTyping::new(Box::new(Passed(passed.clone())), sent);
+        let typed = [PlannedEvent::Unicode { text: "hi".into() }];
+        assert_eq!(
+            input.post(&typed, Mode::Background, Some(target())),
+            Ok("background-control")
+        );
+        assert_eq!(passed.get(), 0);
+        assert_eq!(log.borrow()[0].0, (30.0, 20.0));
+    }
+
+    #[test]
+    fn a_click_wins_over_the_only_text_field() {
+        let sent = Sent(Default::default(), Some((30.0, 20.0)));
+        let log = sent.0.clone();
+        let passed = std::rc::Rc::new(std::cell::Cell::new(0));
+        let mut input = BackgroundTyping::new(Box::new(Passed(passed)), sent);
+        input
+            .post(&click_at(40.0, 50.0), Mode::Background, Some(target()))
+            .unwrap();
+        let typed = [PlannedEvent::Unicode { text: "hi".into() }];
+        input
+            .post(&typed, Mode::Background, Some(target()))
+            .unwrap();
+        assert_eq!(log.borrow()[1].0, (40.0, 50.0));
     }
 
     #[test]

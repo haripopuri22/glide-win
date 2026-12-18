@@ -12,7 +12,9 @@
 //! the user's while they work elsewhere. There the report is that control,
 //! and only when it is itself a text field: a window that draws its own
 //! controls (a browser page, a WPF form) cannot say which of them has focus,
-//! so it is not reported and the gate asks.
+//! so it is not reported and the gate asks. Before the task clicks anything,
+//! the keys go to the app's only text field, when it has exactly one
+//! (Notepad's editor), and that field is the report.
 
 use freefall_client_core::Focus;
 
@@ -38,6 +40,12 @@ fn reports_as_typing_target(role: &str) -> bool {
     matches!(role, "field" | "secure field")
 }
 
+/// The one item, when there is exactly one: with several text fields glide
+/// cannot tell which the task means.
+fn only_one<T>(mut found: Vec<T>) -> Option<T> {
+    if found.len() == 1 { found.pop() } else { None }
+}
+
 fn reported(role: &str, name: &str) -> Focus {
     Focus {
         role: role.into(),
@@ -46,14 +54,20 @@ fn reported(role: &str, name: &str) -> Focus {
 }
 
 #[cfg(windows)]
-pub use windows_impl::{clicked_control, focused};
+pub use windows_impl::{clicked_control, focused, sole_text_field};
 
 #[cfg(windows)]
 mod windows_impl {
     use freefall_client_core::Focus;
     use freefall_client_core::privacy::TargetBinding;
+    use freefall_windows::win::probe;
+    use freefall_windows::winlist;
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
-    use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, IUIAutomationElement};
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationElement, TreeScope_Descendants,
+        UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
+    };
 
     use super::super::background_typing::control_at;
     use super::super::editable_documents::writable;
@@ -95,6 +109,66 @@ mod windows_impl {
         super::reports_as_typing_target(&focus.role).then_some(focus)
     }
 
+    /// The middle of the bound app's only visible text field: where
+    /// Background types before the task clicks anything. None when the app
+    /// has none or several, or when the control at that point is not the
+    /// field itself (keys sent there would be lost).
+    pub fn sole_text_field(target: TargetBinding) -> Option<(f64, f64)> {
+        let middle = super::only_one(text_fields(target).ok()?)?;
+        clicked_control(Some(target), Some(middle)).map(|_| middle)
+    }
+
+    /// The middles of the visible text fields in the target's own windows.
+    fn text_fields(target: TargetBinding) -> windows::core::Result<Vec<(f64, f64)>> {
+        // SAFETY: COM calls on this thread, as in `focused`; each window is
+        // the target's, checked below.
+        unsafe {
+            let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+            let of_type = |id: i32| {
+                uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(id))
+            };
+            let text = uia.CreateOrCondition(
+                &of_type(UIA_EditControlTypeId.0)?,
+                &of_type(UIA_DocumentControlTypeId.0)?,
+            )?;
+            let mut roots = Vec::new();
+            for (hwnd, _) in winlist::paint_order(&probe::windows(), target) {
+                let (pid, root) = probe::owner_of(probe::hwnd(hwnd));
+                if pid == target.pid && !roots.contains(&root) {
+                    roots.push(root);
+                }
+            }
+            let mut found = Vec::new();
+            for root in roots {
+                let Ok(window) = uia.ElementFromHandle(probe::hwnd(root)) else {
+                    continue;
+                };
+                let Ok(all) = window.FindAll(TreeScope_Descendants, &text) else {
+                    continue;
+                };
+                for i in 0..all.Length().unwrap_or(0) {
+                    let Ok(element) = all.GetElement(i) else {
+                        continue;
+                    };
+                    let visible = element.CurrentIsOffscreen().is_ok_and(|o| !o.as_bool());
+                    let is_field = describe(&element).is_some_and(|f| f.role == "field");
+                    if visible
+                        && is_field
+                        && let Ok(r) = element.CurrentBoundingRectangle()
+                        && r.right > r.left
+                        && r.bottom > r.top
+                    {
+                        found.push((
+                            f64::from(r.left + r.right) / 2.0,
+                            f64::from(r.top + r.bottom) / 2.0,
+                        ));
+                    }
+                }
+            }
+            Ok(found)
+        }
+    }
+
     fn describe(element: &IUIAutomationElement) -> Option<Focus> {
         // SAFETY: plain property reads of a live element.
         unsafe {
@@ -131,6 +205,13 @@ mod tests {
         assert_eq!(role_of(control::DOCUMENT, false, false), "document");
         assert_eq!(role_of(control::BUTTON, false, false), "button");
         assert_eq!(role_of(control::EDIT, true, true), "secure field");
+    }
+
+    #[test]
+    fn only_an_app_with_one_text_field_has_a_place_to_type_unclicked() {
+        assert_eq!(only_one(vec![(5.0, 6.0)]), Some((5.0, 6.0)));
+        assert_eq!(only_one(Vec::<(f64, f64)>::new()), None);
+        assert_eq!(only_one(vec![(1.0, 1.0), (2.0, 2.0)]), None);
     }
 
     #[test]
