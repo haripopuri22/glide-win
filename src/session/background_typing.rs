@@ -21,6 +21,7 @@ use freefall_client_core::plan::PlannedEvent;
 use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::Mode;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// A message for the control: what Windows would send it for these keys.
 #[derive(Debug, Clone, PartialEq)]
@@ -218,31 +219,58 @@ pub trait Control {
 
     /// A point in the target's only text field, for typing before a click.
     fn sole_text_field(&mut self, target: TargetBinding) -> Option<(f64, f64)>;
+
+    /// Whether the field found at this point is still where typing goes.
+    fn field_still_at(&mut self, target: TargetBinding, at: (f64, f64)) -> bool;
 }
+
+/// How long an app found without a single text field is not searched
+/// again: the focus report and the keys of one step ask moments apart, and
+/// a large app takes a while to search.
+const MISS_KEPT: Duration = Duration::from_secs(1);
 
 /// Where Background's typing goes, shared with the focus report so the gate
 /// is told of the place the keys reach: the control the task last clicked,
-/// or before any click the app's only text field. The field is looked up
-/// once per task, so the report and the keys never disagree and a large app
-/// is not searched for every batch.
+/// or before any click the app's only text field.
 #[derive(Clone, Default)]
 pub struct TypingPoint(Arc<Mutex<Places>>);
 
 #[derive(Default)]
 struct Places {
     clicked: Option<(f64, f64)>,
-    /// None until looked up; then the field's point, if the app has one.
-    only_field: Option<Option<(f64, f64)>>,
+    only_field: Option<Lookup>,
+}
+
+enum Lookup {
+    Found((f64, f64)),
+    Missed(Instant),
 }
 
 impl TypingPoint {
-    /// The point typing goes to; `find_field` runs at most once a task.
-    pub fn get(&self, find_field: impl FnOnce() -> Option<(f64, f64)>) -> Option<(f64, f64)> {
+    /// The point typing goes to. A field found earlier is used while
+    /// `still_holds` says it is still the only field there (the window may
+    /// have moved, or a dialog taken the focus); otherwise `find_field`
+    /// looks again, at most once a `MISS_KEPT` after a miss.
+    pub fn get(
+        &self,
+        find_field: impl FnOnce() -> Option<(f64, f64)>,
+        still_holds: impl FnOnce((f64, f64)) -> bool,
+    ) -> Option<(f64, f64)> {
         let mut places = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if places.clicked.is_some() {
             return places.clicked;
         }
-        *places.only_field.get_or_insert_with(find_field)
+        match places.only_field {
+            Some(Lookup::Found(at)) if still_holds(at) => return Some(at),
+            Some(Lookup::Missed(when)) if when.elapsed() < MISS_KEPT => return None,
+            _ => {}
+        }
+        let found = find_field();
+        places.only_field = Some(match found {
+            Some(at) => Lookup::Found(at),
+            None => Lookup::Missed(Instant::now()),
+        });
+        found
     }
 
     fn clicked(&self) -> Option<(f64, f64)> {
@@ -315,8 +343,12 @@ impl<C: Control> Input for BackgroundTyping<C> {
                 return Ok("background-control");
             }
             if let Some(keys) = typing {
-                let control = &mut self.control;
-                if let Some(at) = self.point.get(|| control.sole_text_field(target)) {
+                let control = std::cell::RefCell::new(&mut self.control);
+                let at = self.point.get(
+                    || control.borrow_mut().sole_text_field(target),
+                    |at| control.borrow_mut().field_still_at(target, at),
+                );
+                if let Some(at) = at {
                     return self.type_into_clicked(&keys, target, at);
                 }
             }
@@ -470,6 +502,10 @@ impl Control for WindowControl {
     fn sole_text_field(&mut self, target: TargetBinding) -> Option<(f64, f64)> {
         super::focus::sole_text_field(target)
     }
+
+    fn field_still_at(&mut self, target: TargetBinding, at: (f64, f64)) -> bool {
+        super::focus::field_still_at(target, at)
+    }
 }
 
 #[cfg(test)]
@@ -543,6 +579,10 @@ mod tests {
 
         fn sole_text_field(&mut self, _: TargetBinding) -> Option<(f64, f64)> {
             self.1
+        }
+
+        fn field_still_at(&mut self, _: TargetBinding, _: (f64, f64)) -> bool {
+            true
         }
     }
 
@@ -703,18 +743,33 @@ mod tests {
     }
 
     #[test]
-    fn the_only_text_field_is_looked_up_once_a_task() {
+    fn a_field_found_is_kept_only_while_it_still_holds() {
+        let point = TypingPoint::default();
+        let looked = std::cell::Cell::new(0);
+        let find = || {
+            looked.set(looked.get() + 1);
+            Some((5.0, 6.0))
+        };
+        assert_eq!(point.get(find, |_| true), Some((5.0, 6.0)));
+        assert_eq!(point.get(find, |_| true), Some((5.0, 6.0)));
+        assert_eq!(looked.get(), 1, "kept while it holds");
+        point.get(find, |_| false);
+        assert_eq!(looked.get(), 2, "looked again once it no longer holds");
+    }
+
+    #[test]
+    fn an_app_without_one_field_is_not_searched_again_at_once() {
         let point = TypingPoint::default();
         let looked = std::cell::Cell::new(0);
         let find = || {
             looked.set(looked.get() + 1);
             None
         };
-        assert_eq!(point.get(find), None);
-        assert_eq!(point.get(find), None);
+        assert_eq!(point.get(find, |_| true), None);
+        assert_eq!(point.get(find, |_| true), None);
         assert_eq!(looked.get(), 1);
         point.set_clicked(Some((3.0, 4.0)));
-        assert_eq!(point.get(find), Some((3.0, 4.0)));
+        assert_eq!(point.get(find, |_| true), Some((3.0, 4.0)), "a click wins");
     }
 
     #[test]

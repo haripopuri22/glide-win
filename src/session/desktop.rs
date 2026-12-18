@@ -139,7 +139,13 @@ fn start(
     // control last clicked, or before a click the app's only text field.
     match typing_point {
         Some(point) => client.set_focus_reader(Box::new(move |target| {
-            let at = point.get(|| target.and_then(super::focus::sole_text_field));
+            let Some(bound) = target else {
+                return super::focus::focused(target);
+            };
+            let at = point.get(
+                || super::focus::sole_text_field(bound),
+                |at| super::focus::field_still_at(bound, at),
+            );
             super::focus::clicked_control(target, at)
         })),
         None => client.set_focus_reader(Box::new(super::focus::focused)),

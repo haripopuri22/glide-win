@@ -55,7 +55,7 @@ fn reported(role: &str, name: &str) -> Focus {
 }
 
 #[cfg(windows)]
-pub use windows_impl::{clicked_control, focused, sole_text_field};
+pub use windows_impl::{clicked_control, field_still_at, focused, sole_text_field};
 
 #[cfg(windows)]
 mod windows_impl {
@@ -116,17 +116,23 @@ mod windows_impl {
 
     /// The middle of the bound app's only visible text field: where
     /// Background types before the task clicks anything. None when the app
-    /// has none or several (a password box counts), when it keeps keyboard
-    /// focus on another control (its Tab or Return belongs there), or when
-    /// the control at that point is not the field itself (keys sent there
-    /// would be lost).
+    /// has none or several (a password box counts, and is never picked
+    /// unclicked), when it keeps keyboard focus on another control (its Tab
+    /// or Return belongs there), or when the control at that point is not
+    /// the field itself (keys sent there would be lost).
     pub fn sole_text_field(target: TargetBinding) -> Option<(f64, f64)> {
         let middle = super::only_one(text_fields(target).ok()?)?;
-        let (control, _) = control_at(target, middle).ok()?;
-        if !focus_is_free_or(control) {
-            return None;
-        }
-        clicked_control(Some(target), Some(middle)).map(|_| middle)
+        field_still_at(target, middle).then_some(middle)
+    }
+
+    /// The control at this point is a plain text field of the bound app,
+    /// and the app keeps no keyboard focus on another control.
+    pub fn field_still_at(target: TargetBinding, at: (f64, f64)) -> bool {
+        let Ok((control, _)) = control_at(target, at) else {
+            return false;
+        };
+        focus_is_free_or(control)
+            && clicked_control(Some(target), Some(at)).is_some_and(|f| f.role == "field")
     }
 
     /// The control's app keeps no keyboard focus, or keeps it on this
