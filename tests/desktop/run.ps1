@@ -130,7 +130,10 @@ function Invoke-Glide([string]$Text, [string]$Mode, [string]$App = "") {
     }
 }
 function Get-Heard($Run) { (($Run.Lines | Where-Object { $_ -like 'heard:*' } | Select-Object -First 1) -replace '^heard:\s*', '') }
-function Get-Refused($Run) { @($Run.Lines | Where-Object { $_ -match 'ok=false' }) }
+# Refusals that changed something or stopped the task. Not counted: Freefall
+# 0.3.0's background_focus, which it documents as recoverable (focusing would
+# steal the foreground; nothing happens and the planner works around it).
+function Get-Refused($Run) { @($Run.Lines | Where-Object { $_ -match 'ok=false' -and $_ -notmatch 'ok=false background_focus:' }) }
 function Get-Summary($Run) { "heard '$(Get-Heard $Run)'; " + (($Run.Lines | Select-Object -Last 2) -join ' / ') }
 
 # ---- reading the screen ------------------------------------------------------
