@@ -93,9 +93,10 @@ dependencies = [
 
 [[package]]
 name = "freefall-client-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "freefall-protocol",
+ "getrandom",
  "jpeg-decoder",
  "serde",
  "serde_json",
@@ -104,8 +105,8 @@ dependencies = [
 
 [[package]]
 name = "freefall-protocol"
-version = "0.2.0"
-source = "git+https://github.com/walidboulanouar/freefall?rev=2c67a77efcbe2b9241bc88e3819b78595f016530#2c67a77efcbe2b9241bc88e3819b78595f016530"
+version = "0.3.0"
+source = "git+https://github.com/walidboulanouar/freefall?rev=67d375713405aab12cea4bc5eadab121d822af71#67d375713405aab12cea4bc5eadab121d822af71"
 dependencies = [
  "serde",
  "serde_json",
@@ -113,8 +114,8 @@ dependencies = [
 
 [[package]]
 name = "freefall-windows"
-version = "0.2.0"
-source = "git+https://github.com/walidboulanouar/freefall?rev=2c67a77efcbe2b9241bc88e3819b78595f016530#2c67a77efcbe2b9241bc88e3819b78595f016530"
+version = "0.3.0"
+source = "git+https://github.com/walidboulanouar/freefall?rev=67d375713405aab12cea4bc5eadab121d822af71#67d375713405aab12cea4bc5eadab121d822af71"
 dependencies = [
  "freefall-client-core",
  "windows",

@@ -1,11 +1,11 @@
 # Freefall's client core (MIT, Copyright (c) 2026 Freefall contributors;
-# see LICENSE here), at rev 2c67a77, with one change by
+# see LICENSE here), at rev 67d3757, with one change by
 # glide-win: an app-launcher hook (`Client::set_opener`), so `open "Name"`
 # can run on Windows. See PATCH.md. Not affiliated with Freefall.
 [package]
 name = "freefall-client-core"
 description = "Shared core of the Freefall Windows and Linux clients: protocol, session, safety, privacy filters, fakes"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
@@ -16,4 +16,5 @@ serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
 jpeg-decoder = { version = "0.3", default-features = false }
-freefall-protocol = { git = "https://github.com/walidboulanouar/freefall", rev = "2c67a77efcbe2b9241bc88e3819b78595f016530" }
+freefall-protocol = { git = "https://github.com/walidboulanouar/freefall", rev = "67d375713405aab12cea4bc5eadab121d822af71" }
+getrandom = "=0.4.4"

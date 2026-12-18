@@ -2,7 +2,7 @@
 
 Freefall's `freefall-client-core` (MIT, Copyright (c) 2026 Freefall
 contributors), from https://github.com/walidboulanouar/freefall at rev
-2c67a77efcbe2b9241bc88e3819b78595f016530, `clients/core`, with four changes:
+67d375713405aab12cea4bc5eadab121d822af71, `clients/core`, with four changes:
 
 - `src/session.rs`: `Opener` and `Client::set_opener`. Upstream answers
   `open "Name"` with "this client cannot open apps or folders yet" in every

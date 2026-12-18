@@ -41,7 +41,7 @@ pub fn asks_for_drive(args: &[String]) -> bool {
     drive || drive_consent
 }
 
-/// The options without Drive (`--mode drive` stands in as Background until
+/// The options without Drive (`--mode drive` stands in as Dry run until
 /// Freefall's parser has checked the rest), and whether Drive and consent
 /// were given.
 fn take_drive(args: &[String]) -> (Vec<String>, bool, bool) {
@@ -62,7 +62,7 @@ fn take_drive(args: &[String]) -> (Vec<String>, bool, bool) {
             drive = value == "drive";
         }
         if word == "--mode" && drive {
-            rest.push("background".into());
+            rest.push("dry-run".into());
         } else {
             rest.push(value.clone());
         }
