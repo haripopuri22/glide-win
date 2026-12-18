@@ -34,5 +34,17 @@ commit pinned in Cargo.toml, with these patches applied in name order by
   sign") waits for the planner's own `done`. Upstream ends a task as soon
   as its step_done check sees the goal on screen: for a question the answer
   is showing but was never said, and a copy cannot be seen at all.
+- `windows-fast-path.patch`: the safety gate's fast path, which allows
+  `type #N` into or `press #N` on an ordinary named text field without
+  asking the decider, covers Windows text boxes. Upstream knows only the
+  Mac's roles (`AXTextField`, `AXSearchField`); the Windows client names a
+  text box `field`. Its element lines act through UI Automation only
+  (SetValue, Focus), never a click at the centre, which `ax_only` asks of
+  the Mac client, and a password box never reaches the table. A field's
+  automation id that is only a number (a Win32 control number, such as
+  "1") is not a name for the fast path's digit rule; a field named by its
+  number alone still asks. `tests/test_glide_windows_fast_path.py` covers
+  both. On the client benchmark a `type #N` reached the app ~420 ms sooner
+  (median dispatch 501 -> 89 ms, `tests/desktop/bench.ps1`).
 
 Everything else is upstream's code as it was.

@@ -1,0 +1,92 @@
+diff --git a/src/freefall/safety/gate.py b/src/freefall/safety/gate.py
+index 27bc0f9..49e6e75 100644
+--- a/src/freefall/safety/gate.py
++++ b/src/freefall/safety/gate.py
+@@ -1709,7 +1709,12 @@ TEXT_VERBS = {"type", "el_type"}
+ # fake a text role. AXTextArea is left out (documents, terminals, code
+ # editors), and so is AXComboBox (a select-style combo box picks an option,
+ # such as Delete, from one typed letter).
+-FAST_INPUT_ROLES = {"AXTextField", "AXSearchField"}
++# glide-win: "field" is how the Windows client names a text box (UIA Edit).
++# Its element lines act through UI Automation only (SetValue, Focus), never
++# with a click or keys at the element's centre, which `ax_only` asks of the
++# Mac client. A password box never reaches the table: the client core leaves
++# secure fields out of it, and refuses one by element.
++FAST_INPUT_ROLES = {"AXTextField", "AXSearchField", "field"}
+ FAST_VERBS = {"el_press", "el_type"}
+ # A fast line goes to the client with `ax_only`: if the field refuses AX
+ # focus, the client refuses the line with this error instead of clicking or
+@@ -2082,6 +2087,12 @@ class SafetyGate:
+         if not element_name(el) or element_dialog(el):
+             return False  # unnamed, or in a dialog: the screen decides
+         names = element_names(el)
++        ident = el.get("id")
++        if isinstance(ident, str) and ident.strip().isdigit():
++            # glide-win: a Win32 control's automation id is its control
++            # number ("1"), no name anyone sees; the digit rule is for names
++            # like "Digit 1". A field named by its number alone stays out.
++            names = [n for n in names if n != ident.strip()]
+         return bool(names) and all(fast_name_ok(n) for n in names)
+ 
+     def fast_allow(self, cmd: Command, held: Iterable[str] = ()) -> str | None:
+diff --git a/tests/test_glide_windows_fast_path.py b/tests/test_glide_windows_fast_path.py
+new file mode 100644
+index 0000000..840cd80
+--- /dev/null
++++ b/tests/test_glide_windows_fast_path.py
+@@ -0,0 +1,55 @@
++"""glide-win: the gate's fast path on Windows, where the client names a text
++box (UIA Edit) "field". No model calls, no network, no OS input."""
++
++import asyncio
++
++import pytest
++
++from freefall.commands import parse_line
++from freefall.decide.fake import FakeDecider
++from freefall.elements import parse_table
++from freefall.safety.gate import SafetyGate
++
++from brain_host import as_brain_host
++from test_elements import payload
++
++
++@pytest.fixture(autouse=True)
++def windows_host(monkeypatch):
++    as_brain_host(monkeypatch, "windows")
++
++
++def field(title, **kw):
++    return dict(dict(n=3, role="field", title=title, x=4, y=34, w=60, h=8), **kw)
++
++
++def verdict(element, line):
++    p = parse_line(line, elements=parse_table(payload(element)))
++    d = FakeDecider({"risk": 0})
++    v = asyncio.run(SafetyGate(d, platform="windows").assess(p, None, "Task: x"))
++    return v, sum("risk" in c["questions"] for c in d.calls)
++
++
++@pytest.mark.parametrize("line", ["press #3", 'type #3 "Jev"'])
++@pytest.mark.parametrize("element", [field("Search"), field("Search for", id="1")])
++def test_a_named_windows_field_takes_the_fast_path(element, line):
++    # A Win32 control's automation id is its control number: not a name.
++    v, calls = verdict(element, line)
++    assert v.fast and v.action == "allow" and calls == 0
++
++
++@pytest.mark.parametrize(
++    "element",
++    [
++        field("Password"),  # a credential, by its name
++        field("1"),  # named by a number: digits fail closed
++        field("", id="1"),  # named by its control number alone
++        field("Digit 1", id="7"),  # a code box, by its name
++        field("Search", id="otp-1"),  # an id that is more than a number
++        field("Search", dialog='Delete "Report 12"?'),  # in a dialog: the screen decides
++    ],
++)
++def test_other_windows_fields_still_ask_the_decider(element):
++    assert not SafetyGate(None, platform="windows").fast_field(element)
++    v, calls = verdict(element, 'type #3 "Jev"')
++    assert not v.fast and calls == 1
