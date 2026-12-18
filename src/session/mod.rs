@@ -9,6 +9,7 @@ pub mod confirm;
 pub mod desktop;
 pub mod editable_documents;
 pub mod focus;
+pub mod frame_clock;
 pub mod fresh_capture;
 pub mod long_scroll;
 pub mod open_app;

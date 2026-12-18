@@ -15,6 +15,8 @@ use freefall_client_core::media::{self, MediaKind};
 use freefall_client_core::protocol::{BrainEvent, encode, ev};
 use freefall_client_core::transport::{Incoming, Transport};
 
+use super::frame_clock::FrameClock;
+
 /// Audio goes out in pieces of this many bytes: half a second each.
 const PIECE: usize = 24_000;
 /// Event ids glide sends start here, far from the client's own (1, 2, ...).
@@ -136,7 +138,8 @@ fn wait_for_task<T: Transport>(
     printed: &mut Printed,
     output: &mut impl FnMut(String),
 ) -> Result<(), String> {
-    let mut last_frame = Duration::ZERO;
+    let mut frames = FrameClock::new(Duration::from_secs(1));
+    frames.tried(Duration::ZERO);
     let mut heard = false;
     loop {
         printed.print_new(client, output);
@@ -157,6 +160,7 @@ fn wait_for_task<T: Transport>(
             Some(BrainEvent::Error(e)) if REFUSED_REQUEST.contains(&e.code.as_str()) => {
                 return Err(e.message);
             }
+            Some(BrainEvent::Commands(_)) => frames.acted(elapsed()),
             Some(BrainEvent::TaskUpdated(task)) => {
                 if !heard && spoken {
                     output(format!("heard: {}", task.title));
@@ -174,9 +178,9 @@ fn wait_for_task<T: Transport>(
         if now >= budget {
             return Err(TIMED_OUT.into());
         }
-        if now.saturating_sub(last_frame) >= Duration::from_secs(1) {
+        if frames.due(now) {
             client.capture_once()?;
-            last_frame = elapsed();
+            frames.tried(elapsed());
         }
     }
 }
@@ -232,7 +236,9 @@ fn answer_while<T: Transport>(
     printed: &mut Printed,
     output: &mut impl FnMut(String),
 ) -> Result<(), String> {
-    let mut last_try = Instant::now();
+    let start = Instant::now();
+    let mut frames = FrameClock::new(frame_every);
+    frames.tried(Duration::ZERO);
     let mut last_frame = Instant::now();
     let mut last_error: Option<String> = None;
     while keep_going() {
@@ -240,15 +246,17 @@ fn answer_while<T: Transport>(
         if client.stopped() {
             return Ok(());
         }
-        client.pump(Duration::from_millis(100))?;
+        if let Some(BrainEvent::Commands(_)) = client.pump(Duration::from_millis(100))? {
+            frames.acted(start.elapsed());
+        }
         printed.print_new(client, output);
         if client.stopped() {
             return Ok(());
         }
-        if last_try.elapsed() < frame_every {
+        if !frames.due(start.elapsed()) {
             continue;
         }
-        last_try = Instant::now();
+        frames.tried(start.elapsed());
         // A failed grab (a monitor change, a locked screen) is passing:
         // said once, then tried again.
         match client.capture_once() {
