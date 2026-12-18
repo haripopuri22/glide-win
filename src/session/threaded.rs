@@ -140,7 +140,7 @@ mod tests {
             Ok(Some(Incoming::Closed))
         }
         fn close_reason(&self) -> Option<String> {
-            Some("serves only the app that started it".into())
+            Some("this brain serves only the app that started it".into())
         }
     }
 
@@ -153,7 +153,7 @@ mod tests {
         );
         assert_eq!(
             threaded.close_reason().as_deref(),
-            Some("serves only the app that started it")
+            Some("this brain serves only the app that started it")
         );
     }
 }

@@ -1,5 +1,5 @@
 diff --git a/src/freefall/brain/loop.py b/src/freefall/brain/loop.py
-index 665557b..670a9a3 100644
+index 665557b..055681f 100644
 --- a/src/freefall/brain/loop.py
 +++ b/src/freefall/brain/loop.py
 @@ -371,6 +371,17 @@ class CommandSink(Protocol):
@@ -37,7 +37,7 @@ index 665557b..670a9a3 100644
          reread = False  # this turn was already planned again after an unreadable reply (#1060)
          blip_retried = False  # this turn was already planned again after a model blip
          while turn < self.cfg.max_turns:
-@@ -2438,6 +2450,20 @@ class Brain:
+@@ -2438,6 +2450,21 @@ class Brain:
              try:
                  n, stopped = await turn_task
              except Exception as exc:
@@ -54,11 +54,12 @@ index 665557b..670a9a3 100644
 +                        self.feedback = feedback_before + [f for f in self.feedback if f not in feedback_before]
 +                        self.feedback.append("Your last reply was empty. Reply with command lines for the next step.")
 +                        self.extra_images = images_before + self.extra_images
++                        reread = blip_retried = False  # the next turn gets its own retry
 +                        continue
                  unreadable = self._model_failed and unreadable_reply(exc)
                  if unreadable and not reread and self._turn_commands == 0 and not self.killswitch.stopped:
                      # Public #1060: the model server could not read the
-@@ -2487,6 +2513,7 @@ class Brain:
+@@ -2487,6 +2514,7 @@ class Brain:
                      result.failed_model = str(getattr(self.provider, "name", "") or "the model")[:80]
                  break
              reread = blip_retried = False

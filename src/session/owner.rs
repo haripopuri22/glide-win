@@ -92,8 +92,8 @@ impl<T> OwnerProof<T> {
 }
 
 /// The reason a Freefall brain gives when it serves only the app that
-/// started it (`OWNER_ONLY_REASON` in Freefall's client core).
-const OWNER_ONLY_REASON: &str = "serves only the app that started it";
+/// started it, word for word (its server/__init__.py).
+const OWNER_ONLY_REASON: &str = "this brain serves only the app that started it";
 
 impl<T: Transport> OwnerProof<T> {
     fn closed_as_another_freefall(&self) -> bool {
