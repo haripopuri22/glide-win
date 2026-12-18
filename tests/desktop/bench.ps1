@@ -53,17 +53,19 @@ $work = Join-Path ([IO.Path]::GetTempPath()) ("glide-bench-" + [Guid]::NewGuid()
 New-Item -ItemType Directory $work | Out-Null
 if (-not $Report) { $Report = Join-Path $work "bench.md" }
 
-# The five requests of Freefall's benchmark. Element numbers are those the
-# brain gives glide's fixture (#3 the search field, #4 Search, #5 Find, #20
-# the result label); the click lands on the Search button's centre in the
-# frame.
-$scenarios = @(
-    @{ Name = "search"; Say = "Type Jev into the search field, then press the Search button."; Script = "type #3 `"Jev`"`npress #4`n---`ndone `"searched for Jev`""; Landed = 'searched query=Jev' },
-    @{ Name = "answer"; Say = "What does the result label say?"; Script = "say `"It says No search yet.`"`ndone `"answered`""; Landed = $null },
-    @{ Name = "scroll"; Say = "Scroll down."; Script = "done `"nothing to do`""; Landed = 'scrolled top=[1-9]' },
-    @{ Name = "find"; Say = "Open the find bar."; Script = "press #5`n---`ndone `"find bar open`""; Landed = 'find open' },
-    @{ Name = "click"; Say = "Click the Search button."; Script = "click 565 98`n---`ndone `"clicked Search`""; Landed = 'pressed search' }
-)
+# The five requests of Freefall's benchmark, scripted against the fixture as
+# the brain sees it (Get-FixtureTable): element numbers, and the Search
+# button's centre in frame pixels, which depend on the display's scaling.
+function New-Scenarios($Table) {
+    $field, $search, $find = $Table.Field, $Table.Search, $Table.Find
+    @(
+        @{ Name = "search"; Say = "Type Jev into the search field, then press the Search button."; Script = "type #$($field.N) `"Jev`"`npress #$($search.N)`n---`ndone `"searched for Jev`""; Landed = 'searched query=Jev' },
+        @{ Name = "answer"; Say = "What does the result label say?"; Script = "say `"It says No search yet.`"`ndone `"answered`""; Landed = $null },
+        @{ Name = "scroll"; Say = "Scroll down."; Script = "done `"nothing to do`""; Landed = 'scrolled top=[1-9]' },
+        @{ Name = "find"; Say = "Open the find bar."; Script = "press #$($find.N)`n---`ndone `"find bar open`""; Landed = 'find open' },
+        @{ Name = "click"; Say = "Click the Search button."; Script = "click $($search.X) $($search.Y)`n---`ndone `"clicked Search`""; Landed = 'pressed search' }
+    )
+}
 
 function Now { [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
 function Get-FreePort {
@@ -143,6 +145,22 @@ function Invoke-Run($Scenario) {
     }
 }
 
+# One untimed look at the fixture; its element table, as the brain logged it
+# for the planner, gives the numbers and the centre the scripts use.
+function Get-FixtureTable {
+    Set-Content $script "done `"looked`"" -Encoding ascii
+    $before = @(Get-ChildItem $env:FREEFALL_RUNS_DIR -Filter *.jsonl -ErrorAction SilentlyContinue | ForEach-Object FullName)
+    $null = Invoke-Run @{ Name = "look"; Say = "Look at the window."; Landed = $null }
+    $log = Get-ChildItem $env:FREEFALL_RUNS_DIR -Filter *.jsonl | Where-Object { $before -notcontains $_.FullName } | Select-Object -First 1
+    if (-not $log) { throw "the brain logged no session for the look at the fixture" }
+    $turn = Get-Content $log.FullName | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.type -eq "turn" } | Select-Object -First 1
+    $find = { param($role, $name)
+        if ($turn.context -match "#(\d+) $role `"$name`" @(\d+),(\d+)") { [pscustomobject]@{ N = [int]$Matches[1]; X = [int]$Matches[2]; Y = [int]$Matches[3] } }
+        else { throw "the fixture's $role `"$name`" is not in the brain's table" }
+    }
+    [pscustomobject]@{ Field = & $find "field" "Search for"; Search = & $find "button" "Search"; Find = & $find "button" "Find" }
+}
+
 function Get-Pct([object[]]$Values, [double]$P) {
     $v = @($Values | Where-Object { $null -ne $_ } | Sort-Object)
     if ($v.Count -eq 0) { return "-" }
@@ -157,7 +175,9 @@ function Format-Clock($Results, [string]$Field) {
 
 $rows = @()
 try {
-    foreach ($sc in $scenarios) {
+    $seen = Get-FixtureTable
+    Write-Host ("fixture: field #{0}, Search #{1} at {2},{3}, Find #{4}" -f $seen.Field.N, $seen.Search.N, $seen.Search.X, $seen.Search.Y, $seen.Find.N)
+    foreach ($sc in (New-Scenarios $seen)) {
         Set-Content $script $sc.Script -Encoding ascii
         $results = @()
         for ($i = 1; $i -le $Runs; $i++) {

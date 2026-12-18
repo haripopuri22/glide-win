@@ -24,7 +24,7 @@ fn main() {
 
 #[cfg(windows)]
 mod app {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::fs::OpenOptions;
     use std::io::Write;
 
@@ -60,6 +60,9 @@ mod app {
 
     thread_local! {
         static STATE: RefCell<State> = RefCell::new(State::default());
+        /// A wheel turn is being handed to the list: one the list passes
+        /// back up (Ctrl or Shift held) is not handed to it again.
+        static FORWARDING_WHEEL: Cell<bool> = const { Cell::new(false) };
     }
 
     #[derive(Default)]
@@ -155,9 +158,11 @@ mod app {
             // A wheel turn anywhere in the window scrolls the list, as a
             // page scrolls under the pointer in a real app (and in
             // Freefall's simulated fixture).
-            WM_MOUSEWHEEL => {
+            WM_MOUSEWHEEL if !FORWARDING_WHEEL.get() => {
+                FORWARDING_WHEEL.set(true);
                 // SAFETY: our own list box, the wheel message as it came.
                 unsafe { SendMessageW(child(window, LIST), msg, Some(wparam), Some(lparam)) };
+                FORWARDING_WHEEL.set(false);
                 LRESULT(0)
             }
             WM_TIMER if wparam.0 == WATCH => {
@@ -248,9 +253,10 @@ mod app {
             let edit = WS_BORDER.0 | WS_TABSTOP.0 | ES_AUTOHSCROLL as u32;
             let button = WS_TABSTOP.0 | BS_PUSHBUTTON as u32;
             // A label just before the field gives it its accessible name, as
-            // real apps label a search box (and Freefall's simulated fixture
-            // names its field "Search"); unlabeled, it was named by its id.
-            control(window, w!("STATIC"), "Search", 0, 0, [16, 0, 120, 15]);
+            // real apps label a search box (Freefall's simulated fixture
+            // names its field "Search"; "Search for" keeps it apart from the
+            // Search button); unlabeled, it was named by its id.
+            control(window, w!("STATIC"), "Search for", 0, 0, [16, 0, 120, 15]);
             control(window, w!("EDIT"), "", edit, SEARCH, [16, 16, 300, 26]);
             control(
                 window,
