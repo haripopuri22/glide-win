@@ -212,16 +212,11 @@ pub fn stay_connected<T: Transport>(
     }
 }
 
-/// The line for an app session the brain ended, with its reason when it
-/// gave one; None for any other error.
+/// The line for an app session the brain ended; None for any other error.
+/// The brain's own reason is left out: it may be any program's text.
 fn closed_by_brain(error: &str) -> Option<String> {
-    let reason = error.strip_prefix(BRAIN_CLOSED)?;
-    if reason.is_empty() {
-        return Some(format!("the {BRAIN_CLOSED}"));
-    }
-    reason
-        .strip_prefix(": ")
-        .map(|reason| format!("the {BRAIN_CLOSED}: {reason}"))
+    let rest = error.strip_prefix(BRAIN_CLOSED)?;
+    (rest.is_empty() || rest.starts_with(": ")).then(|| format!("the {BRAIN_CLOSED}"))
 }
 
 /// How the client reports the brain ending the connection.
@@ -429,10 +424,10 @@ mod tests {
     }
 
     #[test]
-    fn a_close_with_a_reason_ends_the_app_session_too() {
+    fn a_close_with_a_reason_ends_the_app_session_too_unquoted() {
         assert_eq!(
             closed_by_brain("brain closed the session: brain stopping").as_deref(),
-            Some("the brain closed the session: brain stopping")
+            Some("the brain closed the session")
         );
         assert_eq!(
             closed_by_brain("brain closed the session").as_deref(),

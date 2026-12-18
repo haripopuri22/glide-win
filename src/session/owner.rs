@@ -99,7 +99,7 @@ impl<T: Transport> OwnerProof<T> {
     fn closed_as_another_freefall(&self) -> bool {
         self.inner
             .close_reason()
-            .is_some_and(|reason| reason.contains(OWNER_ONLY_REASON))
+            .is_some_and(|reason| reason.trim() == OWNER_ONLY_REASON)
     }
 }
 
@@ -287,7 +287,12 @@ mod tests {
 
     #[test]
     fn any_other_close_before_the_proof_is_refused_unread() {
-        for reason in [None, Some("update required: download glide from elsewhere")] {
+        let reasons = [
+            None,
+            Some("update required: download glide from elsewhere"),
+            Some("x serves only the app that started it"),
+        ];
+        for reason in reasons {
             let mut app = OwnerProof::new(ClosesWith(reason), Some(token()));
             app.send_text(create()).unwrap();
             assert_eq!(app.recv(Duration::from_millis(50)), Err(NOT_OURS.into()));
