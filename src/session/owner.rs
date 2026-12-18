@@ -127,7 +127,10 @@ impl<T: Transport> Transport for OwnerProof<T> {
             }
             // A close carries no command: let it through, so the brain's
             // reason (another Freefall holds the port) reaches the user.
-            Some(Incoming::Closed) => return Ok(incoming),
+            Some(Incoming::Closed) => {
+                self.expected = Some(expected);
+                return Ok(incoming);
+            }
             Some(Incoming::Text(text)) => message_of_type(text, "session.created"),
             Some(_) => None,
         };

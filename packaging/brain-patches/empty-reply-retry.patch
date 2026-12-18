@@ -1,19 +1,29 @@
 diff --git a/src/freefall/brain/loop.py b/src/freefall/brain/loop.py
-index 665557b..eb4460c 100644
+index 665557b..ccd9e98 100644
 --- a/src/freefall/brain/loop.py
 +++ b/src/freefall/brain/loop.py
 @@ -371,6 +371,10 @@ class CommandSink(Protocol):
      def release_all(self) -> list[OSEvent]: ...
  
  
-+# glide-win: empty planner replies a task survives before it stops.
++# glide-win: empty planner replies in a row a task survives before it stops.
 +EMPTY_REPLIES_TOLERATED = 2
 +
 +
  class Brain:
      # A mutating line, or a line a `point` returns, that is denied, declined
      # or fails stops the run (public #296): the lines after it were planned
-@@ -1935,7 +1939,15 @@ class Brain:
+@@ -1927,6 +1931,9 @@ class Brain:
+                 else:
+                     parser.feed(chunk)
+             else:
++                if guard.text.strip():
++                    # glide-win: only empty replies in a row count.
++                    self._empty_replies = 0
+                 if guard.missing:
+                     # A gap that was never filled: the lines after it never run.
+                     self.print(f"reply incomplete: {guard.missing} chunk(s) arrived after a gap that never filled")
+@@ -1935,7 +1942,15 @@ class Brain:
                  elif not guard.text.strip() and not self._stopping():
                      # A stream of role or usage events can end normally. Sending
                      # the screen again with command feedback would waste a turn.
