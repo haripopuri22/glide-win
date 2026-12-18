@@ -40,5 +40,4 @@ patches cost no speed. For reference, Freefall's published run on an Apple
 M1 Pro: done p50 search 2178, answer 1668, find 3073, click 2221 ms.
 
 Not measured here: glide's Windows client (screen capture, the accessibility
-table, input). That needs the same stand-in model driving glide against
-`examples/glide_fixture.rs`.
+table, input). [client-speed.md](client-speed.md) measures it.
