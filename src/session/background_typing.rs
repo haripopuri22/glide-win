@@ -238,7 +238,15 @@ pub trait Control {
 
     /// The plain text field at this point (its control), when the target
     /// keeps no keyboard focus on another control.
-    fn field_at(&mut self, target: TargetBinding, at: (f64, f64)) -> Option<isize>;
+    fn field_at(&mut self, target: TargetBinding, at: (f64, f64)) -> Option<FieldNow>;
+}
+
+/// The text field at a point as it is now: its control, and whether the
+/// app's own keyboard focus is on it (then any key belongs there).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FieldNow {
+    pub control: isize,
+    pub has_focus: bool,
 }
 
 /// Where Background's typing goes: the control the task last clicked, or
@@ -306,15 +314,16 @@ impl TypingPoint {
     }
 
     /// For the keys: the point clicked, or else the field last reported,
-    /// for plain text only, when `field_at` still finds that very control
-    /// at its point with nothing else holding the focus. An error when it
-    /// does not, or for other keys: the gate judged that field, so the keys
-    /// go nowhere else. None when neither (the keys go the usual way).
+    /// when `field_at` still finds that very control at its point with
+    /// nothing else holding the focus; for text only, unless the app's focus
+    /// is on the field itself. An error otherwise: the gate judged that
+    /// field, so the keys go nowhere else. None when neither (the keys go
+    /// the usual way).
     fn for_keys(
         &self,
         app: u32,
-        plain_text: bool,
-        field_at: impl FnOnce((f64, f64)) -> Option<isize>,
+        text_only: bool,
+        field_at: impl FnOnce((f64, f64)) -> Option<FieldNow>,
     ) -> Result<Option<(f64, f64)>, String> {
         let (clicked, field) = {
             let mut places = self.lock();
@@ -322,12 +331,16 @@ impl TypingPoint {
             let field = places.reported_field.filter(|_| !places.acted_on_element);
             (places.clicked, field)
         };
-        match (clicked, field) {
-            (Some(at), _) => Ok(Some(at)),
-            (None, None) => Ok(None),
-            (None, Some(_)) if !plain_text => Err(CLICK_FIRST.into()),
-            (None, Some(field)) if field_at(field.at) == Some(field.control) => Ok(Some(field.at)),
-            (None, Some(_)) => Err(FIELD_GONE.into()),
+        let field = match (clicked, field) {
+            (Some(at), _) => return Ok(Some(at)),
+            (None, None) => return Ok(None),
+            (None, Some(field)) => field,
+        };
+        match field_at(field.at) {
+            Some(now) if now.control != field.control => Err(FIELD_GONE.into()),
+            None => Err(FIELD_GONE.into()),
+            Some(now) if text_only || now.has_focus => Ok(Some(field.at)),
+            Some(_) => Err(CLICK_FIRST.into()),
         }
     }
 
@@ -599,7 +612,7 @@ impl Control for WindowControl {
         Ok(())
     }
 
-    fn field_at(&mut self, target: TargetBinding, at: (f64, f64)) -> Option<isize> {
+    fn field_at(&mut self, target: TargetBinding, at: (f64, f64)) -> Option<FieldNow> {
         super::focus::field_at(target, at)
     }
 }
@@ -673,6 +686,10 @@ mod tests {
         Field { at, control: 77 }
     }
 
+    fn now(control: isize, has_focus: bool) -> FieldNow {
+        FieldNow { control, has_focus }
+    }
+
     #[derive(Default)]
     struct Sent(std::rc::Rc<std::cell::RefCell<Sends>>);
 
@@ -682,8 +699,8 @@ mod tests {
             Ok(())
         }
 
-        fn field_at(&mut self, _: TargetBinding, _: (f64, f64)) -> Option<isize> {
-            Some(FIELD.control)
+        fn field_at(&mut self, _: TargetBinding, _: (f64, f64)) -> Option<FieldNow> {
+            Some(now(FIELD.control, false))
         }
     }
 
@@ -881,9 +898,12 @@ mod tests {
             "nothing reported"
         );
         point.report(7, || Some(field_at((5.0, 6.0))));
-        assert_eq!(point.for_keys(7, true, |_| Some(77)), Ok(Some((5.0, 6.0))));
         assert_eq!(
-            point.for_keys(7, true, |_| Some(78)),
+            point.for_keys(7, true, |_| Some(now(77, false))),
+            Ok(Some((5.0, 6.0)))
+        );
+        assert_eq!(
+            point.for_keys(7, true, |_| Some(now(78, false))),
             Err(FIELD_GONE.into()),
             "another field there"
         );
@@ -894,7 +914,7 @@ mod tests {
         );
         point.report(7, || None);
         assert_eq!(
-            point.for_keys(7, true, |_| Some(77)),
+            point.for_keys(7, true, |_| Some(now(77, false))),
             Ok(None),
             "a fresh report replaces it"
         );
@@ -905,8 +925,14 @@ mod tests {
         let point = TypingPoint::default();
         point.report(7, || Some(field_at((5.0, 6.0))));
         assert_eq!(
-            point.for_keys(7, false, |_| Some(77)),
-            Err(CLICK_FIRST.into())
+            point.for_keys(7, false, |_| Some(now(77, false))),
+            Err(CLICK_FIRST.into()),
+            "a Return with the app's focus nowhere"
+        );
+        assert_eq!(
+            point.for_keys(7, false, |_| Some(now(77, true))),
+            Ok(Some((5.0, 6.0))),
+            "any key once the app's own focus is on the field"
         );
         point.set_clicked(7, Some((1.0, 1.0)));
         assert_eq!(
@@ -927,7 +953,7 @@ mod tests {
         point.report(7, || Some(field_at((5.0, 6.0))));
         point.element_acted(7);
         assert_eq!(
-            point.for_keys(7, true, |_| Some(77)),
+            point.for_keys(7, true, |_| Some(now(77, false))),
             Ok(None),
             "the usual way"
         );
@@ -946,7 +972,7 @@ mod tests {
         let point = TypingPoint::default();
         point.set_clicked(7, Some((3.0, 4.0)));
         assert_eq!(
-            point.for_keys(8, true, |_| Some(77)),
+            point.for_keys(8, true, |_| Some(now(77, false))),
             Ok(None),
             "not app 7's click"
         );

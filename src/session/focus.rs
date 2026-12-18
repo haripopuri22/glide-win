@@ -74,7 +74,7 @@ mod windows_impl {
         GUITHREADINFO, GetGUIThreadInfo, GetWindowThreadProcessId,
     };
 
-    use super::super::background_typing::{Field, control_at};
+    use super::super::background_typing::{Field, FieldNow, control_at};
     use super::super::editable_documents::writable;
 
     /// The focused element, or None when nothing is focused, it cannot be
@@ -122,17 +122,17 @@ mod windows_impl {
     /// the field itself (keys sent there would be lost).
     pub fn sole_text_field(target: TargetBinding) -> Option<Field> {
         let middle = super::only_one(text_fields(target).ok()?)?;
-        let control = field_at(target, middle)?;
+        let now = field_at(target, middle)?;
         Some(Field {
             at: middle,
-            control,
+            control: now.control,
         })
     }
 
-    /// The control at this point (its window handle), when it is a plain
-    /// text field of the bound app and the app keeps no keyboard focus on
-    /// another control.
-    pub fn field_at(target: TargetBinding, at: (f64, f64)) -> Option<isize> {
+    /// The control at this point (its window handle) and whether the app's
+    /// focus is on it, when it is a plain text field of the bound app and
+    /// the app keeps no keyboard focus on another control.
+    pub fn field_at(target: TargetBinding, at: (f64, f64)) -> Option<FieldNow> {
         let (control, _) = control_at(target, at).ok()?;
         // SAFETY: COM calls on this thread, as in `focused`.
         let usable = unsafe {
@@ -140,7 +140,15 @@ mod windows_impl {
                 CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
             takes_typing(&uia.ElementFromHandle(control).ok()?, false)
         };
-        (usable && focus_is_free_or(control)).then_some(control.0 as isize)
+        let has_focus = match app_focus(control)? {
+            None => false,
+            Some(focus) if focus == control => true,
+            Some(_) => return None,
+        };
+        usable.then_some(FieldNow {
+            control: control.0 as isize,
+            has_focus,
+        })
     }
 
     /// The element is a field typing reaches: enabled and writable, and a
@@ -157,10 +165,10 @@ mod windows_impl {
         field && enabled && writable(element)
     }
 
-    /// The control's app keeps no keyboard focus, or keeps it on this
-    /// control. False when Windows cannot say: the keys might belong to
-    /// another control.
-    fn focus_is_free_or(control: HWND) -> bool {
+    /// The window holding the keyboard focus in the control's thread:
+    /// `Some(None)` when it holds none (usual for an app behind another
+    /// window), None when Windows cannot say.
+    fn app_focus(control: HWND) -> Option<Option<HWND>> {
         // SAFETY: plain queries on a window of the bound app.
         unsafe {
             let thread = GetWindowThreadProcessId(control, None);
@@ -168,10 +176,8 @@ mod windows_impl {
                 cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
                 ..Default::default()
             };
-            if GetGUIThreadInfo(thread, &mut info).is_err() {
-                return false;
-            }
-            info.hwndFocus.is_invalid() || info.hwndFocus == control
+            GetGUIThreadInfo(thread, &mut info).ok()?;
+            Some((!info.hwndFocus.is_invalid()).then_some(info.hwndFocus))
         }
     }
 
