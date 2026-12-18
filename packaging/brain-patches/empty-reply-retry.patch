@@ -1,5 +1,5 @@
 diff --git a/src/freefall/brain/loop.py b/src/freefall/brain/loop.py
-index 665557b..2495d9f 100644
+index 665557b..670a9a3 100644
 --- a/src/freefall/brain/loop.py
 +++ b/src/freefall/brain/loop.py
 @@ -371,6 +371,17 @@ class CommandSink(Protocol):
@@ -7,9 +7,9 @@ index 665557b..2495d9f 100644
  
  
 +# glide-win: some models (gpt-6-luna, about one turn in nine in glide's
-+# suite) send an empty reply now and then and plan fine when asked again,
-+# as 0.2.0 let them. The run loop plans such a turn again, up to this many
-+# times in a row, before the task stops.
++# suite) send an empty reply now and then and plan fine on the next turn,
++# as 0.2.0 let them. The run loop goes on, up to this many empty replies
++# in a row, before the task stops.
 +EMPTY_REPLIES_TOLERATED = 2
 +
 +
@@ -37,25 +37,28 @@ index 665557b..2495d9f 100644
          reread = False  # this turn was already planned again after an unreadable reply (#1060)
          blip_retried = False  # this turn was already planned again after a model blip
          while turn < self.cfg.max_turns:
-@@ -2438,6 +2450,17 @@ class Brain:
+@@ -2438,6 +2450,20 @@ class Brain:
              try:
                  n, stopped = await turn_task
              except Exception as exc:
 +                if isinstance(exc, EmptyReply) and self._turn_commands == 0 and not self.killswitch.stopped:
-+                    # glide-win: nothing of this turn ran; plan it again with
-+                    # the feedback and pictures the empty call took.
++                    # glide-win: nothing of this turn ran. Go on to the next
++                    # turn, on a fresh screenshot as 0.2.0 did, with the
++                    # feedback and pictures the empty call took and a word on
++                    # the empty reply: the same request asked again tends to
++                    # come back empty again.
 +                    self._empty_replies += 1
 +                    if self._empty_replies <= EMPTY_REPLIES_TOLERATED:
-+                        self.print("the planner returned no text; planning this turn again")
++                        self.print("the planner returned no text; planning the next turn")
 +                        self._log("empty_reply", turn=turn, count=self._empty_replies)
 +                        self.feedback = feedback_before + [f for f in self.feedback if f not in feedback_before]
++                        self.feedback.append("Your last reply was empty. Reply with command lines for the next step.")
 +                        self.extra_images = images_before + self.extra_images
-+                        turn -= 1  # the same turn again
 +                        continue
                  unreadable = self._model_failed and unreadable_reply(exc)
                  if unreadable and not reread and self._turn_commands == 0 and not self.killswitch.stopped:
                      # Public #1060: the model server could not read the
-@@ -2487,6 +2510,7 @@ class Brain:
+@@ -2487,6 +2513,7 @@ class Brain:
                      result.failed_model = str(getattr(self.provider, "name", "") or "the model")[:80]
                  break
              reread = blip_retried = False

@@ -6,11 +6,12 @@ commit pinned in Cargo.toml, with these patches applied in name order by
 `packaging/bundle-brain.ps1`:
 
 - `empty-reply-retry.patch`: an empty planner reply (nothing of the turn
-  ran) plans the same turn again, with the feedback and pictures the empty
-  call took, as upstream retries a model blip; the third empty reply in a
-  row stops the task as upstream does at the first. gpt-6-luna sends one
-  about one turn in nine in glide's suite (14 of 131 turns) and plans fine
-  when asked again, as 0.2.0 let it. Upstream's
+  ran) goes on to the next turn, as 0.2.0 did, with the feedback and
+  pictures the empty call took and a note that the reply was empty; the
+  third empty reply in a row stops the task, as upstream does at the first.
+  gpt-6-luna sends one about one turn in nine in glide's suite and plans
+  fine on the next turn; asked the very same request again, it came back
+  empty three times in a row. Upstream's
   `test_empty_plan_stops_without_sending_the_screen_again` fails on purpose
   (3 requests, not 1).
 - `focus-report-wait.patch`: a keyboard line (typed text with a space,
