@@ -142,11 +142,7 @@ fn start(
             let Some(bound) = target else {
                 return super::focus::focused(target);
             };
-            let at = point.get(
-                bound.pid,
-                || super::focus::sole_text_field(bound),
-                |at| super::focus::field_still_at(bound, at),
-            );
+            let at = point.report(bound.pid, || super::focus::sole_text_field(bound));
             super::focus::clicked_control(target, at)
         })),
         None => client.set_focus_reader(Box::new(super::focus::focused)),

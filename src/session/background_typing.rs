@@ -21,7 +21,6 @@ use freefall_client_core::plan::PlannedEvent;
 use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::Mode;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 /// A message for the control: what Windows would send it for these keys.
 #[derive(Debug, Clone, PartialEq)]
@@ -217,23 +216,15 @@ pub trait Control {
         messages: &[Message],
     ) -> Result<(), String>;
 
-    /// A point in the target's only text field, for typing before a click.
-    fn sole_text_field(&mut self, target: TargetBinding) -> Option<(f64, f64)>;
-
     /// Whether the field found at this point is still where typing goes.
     fn field_still_at(&mut self, target: TargetBinding, at: (f64, f64)) -> bool;
 }
 
-/// How long a lookup of the app's only text field is trusted: the focus
-/// report and the keys of one step ask moments apart, and a large app
-/// takes a while to search. After that it is looked up again, in case the
-/// app has gained a field.
-const LOOKUP_KEPT: Duration = Duration::from_secs(1);
-
-/// Where Background's typing goes, shared with the focus report so the gate
-/// is told of the place the keys reach: the control the task last clicked,
-/// or before any click the app's only text field. Both belong to one app:
-/// a task that moves to another app starts afresh there.
+/// Where Background's typing goes: the control the task last clicked, or
+/// before any click the app's only text field. The focus report looks the
+/// field up (once a frame, after the element table) and the keys go only
+/// to the field it reported, so the gate always judges where the keys go.
+/// Both belong to one app: a task that moves to another app starts afresh.
 #[derive(Clone, Default)]
 pub struct TypingPoint(Arc<Mutex<Places>>);
 
@@ -241,13 +232,7 @@ pub struct TypingPoint(Arc<Mutex<Places>>);
 struct Places {
     app: Option<u32>,
     clicked: Option<(f64, f64)>,
-    only_field: Option<Lookup>,
-}
-
-#[derive(Clone, Copy)]
-struct Lookup {
-    at: Option<(f64, f64)>,
-    when: Instant,
+    reported_field: Option<(f64, f64)>,
 }
 
 impl Places {
@@ -263,38 +248,36 @@ impl Places {
 }
 
 impl TypingPoint {
-    /// The point typing goes to in `app` (its process id). A field looked
-    /// up within `LOOKUP_KEPT` is used while `still_holds` says it is still
-    /// a field nothing else has the focus over (the window may have moved,
-    /// or a dialog taken the focus); otherwise `find_field` looks again,
-    /// with no lock held.
-    pub fn get(
+    /// For the focus report: the point the next keys go to in `app` (its
+    /// process id). Before a click, `find_field` looks the field up afresh,
+    /// with no lock held, and the answer is kept for the keys.
+    pub fn report(
         &self,
         app: u32,
         find_field: impl FnOnce() -> Option<(f64, f64)>,
+    ) -> Option<(f64, f64)> {
+        if let Some(clicked) = self.clicked(app) {
+            return Some(clicked);
+        }
+        let field = find_field();
+        self.lock().of(app).reported_field = field;
+        field
+    }
+
+    /// For the keys: the point clicked, or the field last reported while
+    /// `still_holds` says it is still a field nothing else has the focus
+    /// over (the window may have moved, or a dialog taken the focus).
+    fn for_keys(
+        &self,
+        app: u32,
         still_holds: impl FnOnce((f64, f64)) -> bool,
     ) -> Option<(f64, f64)> {
-        let cached = {
+        let (clicked, field) = {
             let mut places = self.lock();
             let places = places.of(app);
-            if places.clicked.is_some() {
-                return places.clicked;
-            }
-            places.only_field
+            (places.clicked, places.reported_field)
         };
-        if let Some(lookup) = cached.filter(|l| l.when.elapsed() < LOOKUP_KEPT) {
-            match lookup.at {
-                None => return None,
-                Some(at) if still_holds(at) => return Some(at),
-                Some(_) => {}
-            }
-        }
-        let at = find_field();
-        self.lock().of(app).only_field = Some(Lookup {
-            at,
-            when: Instant::now(),
-        });
-        at
+        clicked.or(field.filter(|at| still_holds(*at)))
     }
 
     fn clicked(&self, app: u32) -> Option<(f64, f64)> {
@@ -371,12 +354,10 @@ impl<C: Control> Input for BackgroundTyping<C> {
                 return Ok("background-control");
             }
             if let Some(keys) = typing {
-                let control = std::cell::RefCell::new(&mut self.control);
-                let at = self.point.get(
-                    target.pid,
-                    || control.borrow_mut().sole_text_field(target),
-                    |at| control.borrow_mut().field_still_at(target, at),
-                );
+                let control = &mut self.control;
+                let at = self
+                    .point
+                    .for_keys(target.pid, |at| control.field_still_at(target, at));
                 if let Some(at) = at {
                     return self.type_into_clicked(&keys, target, at);
                 }
@@ -530,10 +511,6 @@ impl Control for WindowControl {
         Ok(())
     }
 
-    fn sole_text_field(&mut self, target: TargetBinding) -> Option<(f64, f64)> {
-        super::focus::sole_text_field(target)
-    }
-
     fn field_still_at(&mut self, target: TargetBinding, at: (f64, f64)) -> bool {
         super::focus::field_still_at(target, at)
     }
@@ -600,16 +577,12 @@ mod tests {
     type Sends = Vec<((f64, f64), Vec<Message>)>;
 
     #[derive(Default)]
-    struct Sent(std::rc::Rc<std::cell::RefCell<Sends>>, Option<(f64, f64)>);
+    struct Sent(std::rc::Rc<std::cell::RefCell<Sends>>);
 
     impl Control for Sent {
         fn send(&mut self, _: TargetBinding, at: (f64, f64), m: &[Message]) -> Result<(), String> {
             self.0.borrow_mut().push((at, m.to_vec()));
             Ok(())
-        }
-
-        fn sole_text_field(&mut self, _: TargetBinding) -> Option<(f64, f64)> {
-            self.1
         }
 
         fn field_still_at(&mut self, _: TargetBinding, _: (f64, f64)) -> bool {
@@ -759,76 +732,36 @@ mod tests {
     }
 
     #[test]
-    fn typing_before_any_click_goes_to_the_app_s_only_text_field() {
-        let sent = Sent(Default::default(), Some((30.0, 20.0)));
+    fn typing_before_any_click_goes_to_the_field_the_focus_report_named() {
+        let sent = Sent::default();
         let log = sent.0.clone();
         let passed = std::rc::Rc::new(std::cell::Cell::new(0));
         let mut input = BackgroundTyping::new(Box::new(Passed(passed.clone())), sent);
         let typed = [PlannedEvent::Unicode { text: "hi".into() }];
+        input
+            .post(&typed, Mode::Background, Some(target()))
+            .unwrap();
+        assert_eq!(passed.get(), 1, "no field reported yet: the usual way");
+        let reported = input
+            .typing_point()
+            .report(target().pid, || Some((30.0, 20.0)));
+        assert_eq!(reported, Some((30.0, 20.0)));
         assert_eq!(
             input.post(&typed, Mode::Background, Some(target())),
             Ok("background-control")
         );
-        assert_eq!(passed.get(), 0);
         assert_eq!(log.borrow()[0].0, (30.0, 20.0));
     }
 
     #[test]
-    fn a_field_found_is_kept_only_while_it_still_holds() {
-        let point = TypingPoint::default();
-        let looked = std::cell::Cell::new(0);
-        let find = || {
-            looked.set(looked.get() + 1);
-            Some((5.0, 6.0))
-        };
-        assert_eq!(point.get(7, find, |_| true), Some((5.0, 6.0)));
-        assert_eq!(point.get(7, find, |_| true), Some((5.0, 6.0)));
-        assert_eq!(looked.get(), 1, "kept while it holds");
-        point.get(7, find, |_| false);
-        assert_eq!(looked.get(), 2, "looked again once it no longer holds");
-    }
-
-    #[test]
-    fn an_app_without_one_field_is_not_searched_again_at_once() {
-        let point = TypingPoint::default();
-        let looked = std::cell::Cell::new(0);
-        let find = || {
-            looked.set(looked.get() + 1);
-            None
-        };
-        assert_eq!(point.get(7, find, |_| true), None);
-        assert_eq!(point.get(7, find, |_| true), None);
-        assert_eq!(looked.get(), 1);
-        point.set_clicked(7, Some((3.0, 4.0)));
-        assert_eq!(
-            point.get(7, find, |_| true),
-            Some((3.0, 4.0)),
-            "a click wins"
-        );
-    }
-
-    #[test]
-    fn another_app_starts_afresh() {
-        let point = TypingPoint::default();
-        point.set_clicked(7, Some((3.0, 4.0)));
-        assert_eq!(point.get(8, || None, |_| true), None, "not app 7's click");
-        assert_eq!(
-            point.get(8, || Some((1.0, 2.0)), |_| true),
-            None,
-            "a fresh miss is kept"
-        );
-        assert_eq!(
-            point.get(9, || Some((1.0, 2.0)), |_| true),
-            Some((1.0, 2.0))
-        );
-    }
-
-    #[test]
-    fn a_click_wins_over_the_only_text_field() {
-        let sent = Sent(Default::default(), Some((30.0, 20.0)));
+    fn a_click_wins_over_the_field() {
+        let sent = Sent::default();
         let log = sent.0.clone();
         let passed = std::rc::Rc::new(std::cell::Cell::new(0));
         let mut input = BackgroundTyping::new(Box::new(Passed(passed)), sent);
+        input
+            .typing_point()
+            .report(target().pid, || Some((30.0, 20.0)));
         input
             .post(&click_at(40.0, 50.0), Mode::Background, Some(target()))
             .unwrap();
@@ -837,6 +770,40 @@ mod tests {
             .post(&typed, Mode::Background, Some(target()))
             .unwrap();
         assert_eq!(log.borrow()[1].0, (40.0, 50.0));
+        let looked = std::cell::Cell::new(false);
+        let reported = input.typing_point().report(target().pid, || {
+            looked.set(true);
+            None
+        });
+        assert_eq!(reported, Some((40.0, 50.0)));
+        assert!(!looked.get(), "no search once clicked");
+    }
+
+    #[test]
+    fn the_keys_use_the_reported_field_only_while_it_still_holds() {
+        let point = TypingPoint::default();
+        point.report(7, || Some((5.0, 6.0)));
+        assert_eq!(point.for_keys(7, |_| true), Some((5.0, 6.0)));
+        assert_eq!(point.for_keys(7, |_| false), None);
+        point.report(7, || None);
+        assert_eq!(
+            point.for_keys(7, |_| true),
+            None,
+            "a fresh report replaces it"
+        );
+    }
+
+    #[test]
+    fn another_app_starts_afresh() {
+        let point = TypingPoint::default();
+        point.set_clicked(7, Some((3.0, 4.0)));
+        point.report(7, || Some((5.0, 6.0)));
+        assert_eq!(
+            point.for_keys(8, |_| true),
+            None,
+            "not app 7's click or field"
+        );
+        assert_eq!(point.report(8, || Some((1.0, 2.0))), Some((1.0, 2.0)));
     }
 
     #[test]
