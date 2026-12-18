@@ -63,8 +63,11 @@ mod windows_impl {
     use freefall_client_core::privacy::TargetBinding;
     use freefall_windows::win::probe;
     use freefall_windows::winlist;
+    use windows::Win32::Foundation::CO_E_NOTINITIALIZED;
     use windows::Win32::Foundation::HWND;
-    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+    };
     use windows::Win32::System::Variant::VARIANT;
     use windows::Win32::UI::Accessibility::{
         CUIAutomation, IUIAutomation, IUIAutomationElement, TreeScope_Descendants,
@@ -77,14 +80,29 @@ mod windows_impl {
     use super::super::background_typing::control_at;
     use super::super::editable_documents::writable;
 
+    /// UI Automation on this thread. COM is started here if nothing on the
+    /// thread has started it: the input path may run where upstream's UIA
+    /// backend does not.
+    unsafe fn automation() -> windows::core::Result<IUIAutomation> {
+        // SAFETY: COM calls on this thread only.
+        unsafe {
+            match CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) {
+                Err(e) if e.code() == CO_E_NOTINITIALIZED => {
+                    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                    CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+                }
+                created => created,
+            }
+        }
+    }
+
     /// The focused element, or None when nothing is focused, it cannot be
     /// read, or in Private mode it is not the bound app's.
     pub fn focused(target: Option<TargetBinding>) -> Option<Focus> {
         // SAFETY: COM calls on this thread, where upstream's UIA backend
         // already runs; plain property reads of the focused element.
         unsafe {
-            let uia: IUIAutomation =
-                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+            let uia = automation().ok()?;
             let element = uia.GetFocusedElement().ok()?;
             let pid = element.CurrentProcessId().ok()? as u32;
             if target.is_some_and(|t| t.pid != pid) {
@@ -107,8 +125,7 @@ mod windows_impl {
         let (control, _) = control_at(target, at).ok()?;
         // SAFETY: COM calls on this thread, as in `focused`.
         let focus = unsafe {
-            let uia: IUIAutomation =
-                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+            let uia = automation().ok()?;
             describe(&uia.ElementFromHandle(control).ok()?)?
         };
         super::reports_as_typing_target(&focus.role).then_some(focus)
@@ -159,7 +176,7 @@ mod windows_impl {
         // SAFETY: COM calls on this thread, as in `focused`; each window is
         // the target's, checked below.
         unsafe {
-            let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+            let uia = automation()?;
             let of_type = |id: i32| {
                 uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(id))
             };

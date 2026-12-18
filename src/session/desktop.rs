@@ -143,6 +143,7 @@ fn start(
                 return super::focus::focused(target);
             };
             let at = point.get(
+                bound.pid,
                 || super::focus::sole_text_field(bound),
                 |at| super::focus::field_still_at(bound, at),
             );

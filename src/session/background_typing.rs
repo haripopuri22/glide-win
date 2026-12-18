@@ -224,61 +224,89 @@ pub trait Control {
     fn field_still_at(&mut self, target: TargetBinding, at: (f64, f64)) -> bool;
 }
 
-/// How long an app found without a single text field is not searched
-/// again: the focus report and the keys of one step ask moments apart, and
-/// a large app takes a while to search.
-const MISS_KEPT: Duration = Duration::from_secs(1);
+/// How long a lookup of the app's only text field is trusted: the focus
+/// report and the keys of one step ask moments apart, and a large app
+/// takes a while to search. After that it is looked up again, in case the
+/// app has gained a field.
+const LOOKUP_KEPT: Duration = Duration::from_secs(1);
 
 /// Where Background's typing goes, shared with the focus report so the gate
 /// is told of the place the keys reach: the control the task last clicked,
-/// or before any click the app's only text field.
+/// or before any click the app's only text field. Both belong to one app:
+/// a task that moves to another app starts afresh there.
 #[derive(Clone, Default)]
 pub struct TypingPoint(Arc<Mutex<Places>>);
 
 #[derive(Default)]
 struct Places {
+    app: Option<u32>,
     clicked: Option<(f64, f64)>,
     only_field: Option<Lookup>,
 }
 
-enum Lookup {
-    Found((f64, f64)),
-    Missed(Instant),
+#[derive(Clone, Copy)]
+struct Lookup {
+    at: Option<(f64, f64)>,
+    when: Instant,
+}
+
+impl Places {
+    fn of(&mut self, app: u32) -> &mut Self {
+        if self.app != Some(app) {
+            *self = Places {
+                app: Some(app),
+                ..Places::default()
+            };
+        }
+        self
+    }
 }
 
 impl TypingPoint {
-    /// The point typing goes to. A field found earlier is used while
-    /// `still_holds` says it is still the only field there (the window may
-    /// have moved, or a dialog taken the focus); otherwise `find_field`
-    /// looks again, at most once a `MISS_KEPT` after a miss.
+    /// The point typing goes to in `app` (its process id). A field looked
+    /// up within `LOOKUP_KEPT` is used while `still_holds` says it is still
+    /// a field nothing else has the focus over (the window may have moved,
+    /// or a dialog taken the focus); otherwise `find_field` looks again,
+    /// with no lock held.
     pub fn get(
         &self,
+        app: u32,
         find_field: impl FnOnce() -> Option<(f64, f64)>,
         still_holds: impl FnOnce((f64, f64)) -> bool,
     ) -> Option<(f64, f64)> {
-        let mut places = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if places.clicked.is_some() {
-            return places.clicked;
+        let cached = {
+            let mut places = self.lock();
+            let places = places.of(app);
+            if places.clicked.is_some() {
+                return places.clicked;
+            }
+            places.only_field
+        };
+        if let Some(lookup) = cached.filter(|l| l.when.elapsed() < LOOKUP_KEPT) {
+            match lookup.at {
+                None => return None,
+                Some(at) if still_holds(at) => return Some(at),
+                Some(_) => {}
+            }
         }
-        match places.only_field {
-            Some(Lookup::Found(at)) if still_holds(at) => return Some(at),
-            Some(Lookup::Missed(when)) if when.elapsed() < MISS_KEPT => return None,
-            _ => {}
-        }
-        let found = find_field();
-        places.only_field = Some(match found {
-            Some(at) => Lookup::Found(at),
-            None => Lookup::Missed(Instant::now()),
+        let at = find_field();
+        self.lock().of(app).only_field = Some(Lookup {
+            at,
+            when: Instant::now(),
         });
-        found
+        at
     }
 
-    fn clicked(&self) -> Option<(f64, f64)> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).clicked
+    fn clicked(&self, app: u32) -> Option<(f64, f64)> {
+        self.lock().of(app).clicked
     }
 
-    fn set_clicked(&self, at: Option<(f64, f64)>) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).clicked = at;
+    fn set_clicked(&self, app: u32, at: Option<(f64, f64)>) {
+        self.lock().of(app).clicked = at;
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Places> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -335,7 +363,7 @@ impl<C: Control> Input for BackgroundTyping<C> {
         if let (Mode::Background, Some(target)) = (mode, target) {
             if let Some((at, buttons)) = click(events) {
                 self.control.send(target, at, &buttons)?;
-                self.point.set_clicked(Some(at));
+                self.point.set_clicked(target.pid, Some(at));
                 return Ok("background-control");
             }
             if let Some((at, turns)) = scroll(events) {
@@ -345,6 +373,7 @@ impl<C: Control> Input for BackgroundTyping<C> {
             if let Some(keys) = typing {
                 let control = std::cell::RefCell::new(&mut self.control);
                 let at = self.point.get(
+                    target.pid,
                     || control.borrow_mut().sole_text_field(target),
                     |at| control.borrow_mut().field_still_at(target, at),
                 );
@@ -354,8 +383,10 @@ impl<C: Control> Input for BackgroundTyping<C> {
             }
         }
         let posted = self.inner.post(events, mode, target)?;
-        self.point
-            .set_clicked(last_click(events, self.point.clicked()));
+        if let Some(app) = target.map(|t| t.pid) {
+            self.point
+                .set_clicked(app, last_click(events, self.point.clicked(app)));
+        }
         Ok(posted)
     }
 
@@ -750,10 +781,10 @@ mod tests {
             looked.set(looked.get() + 1);
             Some((5.0, 6.0))
         };
-        assert_eq!(point.get(find, |_| true), Some((5.0, 6.0)));
-        assert_eq!(point.get(find, |_| true), Some((5.0, 6.0)));
+        assert_eq!(point.get(7, find, |_| true), Some((5.0, 6.0)));
+        assert_eq!(point.get(7, find, |_| true), Some((5.0, 6.0)));
         assert_eq!(looked.get(), 1, "kept while it holds");
-        point.get(find, |_| false);
+        point.get(7, find, |_| false);
         assert_eq!(looked.get(), 2, "looked again once it no longer holds");
     }
 
@@ -765,11 +796,31 @@ mod tests {
             looked.set(looked.get() + 1);
             None
         };
-        assert_eq!(point.get(find, |_| true), None);
-        assert_eq!(point.get(find, |_| true), None);
+        assert_eq!(point.get(7, find, |_| true), None);
+        assert_eq!(point.get(7, find, |_| true), None);
         assert_eq!(looked.get(), 1);
-        point.set_clicked(Some((3.0, 4.0)));
-        assert_eq!(point.get(find, |_| true), Some((3.0, 4.0)), "a click wins");
+        point.set_clicked(7, Some((3.0, 4.0)));
+        assert_eq!(
+            point.get(7, find, |_| true),
+            Some((3.0, 4.0)),
+            "a click wins"
+        );
+    }
+
+    #[test]
+    fn another_app_starts_afresh() {
+        let point = TypingPoint::default();
+        point.set_clicked(7, Some((3.0, 4.0)));
+        assert_eq!(point.get(8, || None, |_| true), None, "not app 7's click");
+        assert_eq!(
+            point.get(8, || Some((1.0, 2.0)), |_| true),
+            None,
+            "a fresh miss is kept"
+        );
+        assert_eq!(
+            point.get(9, || Some((1.0, 2.0)), |_| true),
+            Some((1.0, 2.0))
+        );
     }
 
     #[test]
