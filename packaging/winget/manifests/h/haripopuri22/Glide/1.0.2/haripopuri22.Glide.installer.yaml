@@ -1,0 +1,20 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
+
+PackageIdentifier: haripopuri22.Glide
+PackageVersion: 1.0.2
+MinimumOSVersion: 10.0.19041.0
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+- RelativeFilePath: glide.exe
+- RelativeFilePath: glide-tray.exe
+# glide finds its bundled brain next to its own program: the install folder
+# goes on PATH instead of links to the programs.
+ArchiveBinariesDependOnPath: true
+ReleaseDate: 2026-12-18
+Installers:
+- Architecture: x64
+  InstallerUrl: https://github.com/haripopuri22/glide-win/releases/download/v1.0.2/glide-windows-x64.zip
+  InstallerSha256: F2A975FDA2D0591625613CA6F5BCC294CC89385039FE977FB493EC0D38F33E95
+ManifestType: installer
+ManifestVersion: 1.28.0
