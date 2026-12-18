@@ -1,5 +1,5 @@
 diff --git a/src/freefall/brain/loop.py b/src/freefall/brain/loop.py
-index 665557b..ccd9e98 100644
+index 665557b..ca7822c 100644
 --- a/src/freefall/brain/loop.py
 +++ b/src/freefall/brain/loop.py
 @@ -371,6 +371,10 @@ class CommandSink(Protocol):
@@ -40,3 +40,11 @@ index 665557b..ccd9e98 100644
                  elif getattr(getattr(self.provider, "timing", None), "truncated", False) and parser.buffer.strip():
                      # The reply stopped at the token limit in the middle of a
                      # line: `click 640 300` cut to `click 640 3` is a valid
+@@ -2366,6 +2381,7 @@ class Brain:
+         await self.ground_target(utterance, self.ring.newest() or first)
+         result = RunResult("max_turns")
+         turn = 0
++        self._empty_replies = 0  # glide-win: a task starts with none in a row
+         reread = False  # this turn was already planned again after an unreadable reply (#1060)
+         blip_retried = False  # this turn was already planned again after a model blip
+         while turn < self.cfg.max_turns:

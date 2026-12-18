@@ -201,12 +201,27 @@ pub fn stay_connected<T: Transport>(
     printed.print_new(client, &mut output);
     report_end(client, &mut output);
     match outcome {
-        Err(e) if e == BRAIN_CLOSED => {
-            output("the brain closed the session".into());
-            Ok(())
-        }
-        other => other,
+        Err(e) => match closed_by_brain(&e) {
+            Some(line) => {
+                output(line);
+                Ok(())
+            }
+            None => Err(e),
+        },
+        ok => ok,
     }
+}
+
+/// The line for an app session the brain ended, with its reason when it
+/// gave one; None for any other error.
+fn closed_by_brain(error: &str) -> Option<String> {
+    let reason = error.strip_prefix(BRAIN_CLOSED)?;
+    if reason.is_empty() {
+        return Some(format!("the {BRAIN_CLOSED}"));
+    }
+    reason
+        .strip_prefix(": ")
+        .map(|reason| format!("the {BRAIN_CLOSED}: {reason}"))
 }
 
 /// How the client reports the brain ending the connection.
@@ -411,6 +426,20 @@ mod tests {
         })
         .unwrap();
         assert_eq!(lines.iter().filter(|l| l.starts_with("c1 ok=")).count(), 1);
+    }
+
+    #[test]
+    fn a_close_with_a_reason_ends_the_app_session_too() {
+        assert_eq!(
+            closed_by_brain("brain closed the session: brain stopping").as_deref(),
+            Some("the brain closed the session: brain stopping")
+        );
+        assert_eq!(
+            closed_by_brain("brain closed the session").as_deref(),
+            Some("the brain closed the session")
+        );
+        assert_eq!(closed_by_brain("brain closed the sessions"), None);
+        assert_eq!(closed_by_brain("connection aborted"), None);
     }
 
     #[test]
