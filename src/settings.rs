@@ -77,11 +77,28 @@ impl Settings {
             .unwrap_or_default()
     }
 
+    /// Written whole to a file beside it, then put in its place: a crash
+    /// mid-write leaves the old file, not half of a new one.
     pub fn save(&self, path: &Path) -> io::Result<()> {
         if let Some(folder) = path.parent() {
             fs::create_dir_all(folder)?;
         }
-        fs::write(path, self.to_text())
+        let new = path.with_extension("txt.new");
+        fs::write(&new, self.to_text())?;
+        fs::rename(&new, path)
+    }
+
+    /// Change what is saved, and save it. A file that is there but cannot
+    /// be read now is left as it is: saving over it would lose every other
+    /// choice in it.
+    pub fn update(path: &Path, change: impl FnOnce(&mut Self)) -> io::Result<()> {
+        let mut settings = match fs::read_to_string(path) {
+            Ok(text) => Self::parse(&text),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Self::default(),
+            Err(e) => return Err(e),
+        };
+        change(&mut settings);
+        settings.save(path)
     }
 }
 
@@ -130,6 +147,23 @@ mod tests {
             ..Settings::default()
         };
         assert_eq!(Settings::parse(&on.to_text()), on);
+    }
+
+    #[test]
+    fn an_update_keeps_the_other_choices_and_skips_a_file_it_cannot_read() {
+        let folder = std::env::temp_dir().join(format!("glide-update-{}", std::process::id()));
+        let path = folder.join("settings.txt");
+        Settings::update(&path, |s| s.agents = true).unwrap();
+        Settings::update(&path, |s| s.mode = Some("guide".into())).unwrap();
+        let saved = Settings::load(&path);
+        assert!(saved.agents);
+        assert_eq!(saved.mode.as_deref(), Some("guide"));
+        assert!(!folder.join("settings.txt.new").exists());
+        // A folder where the file should be: there, but not readable.
+        let unreadable = folder.join("unreadable.txt");
+        fs::create_dir_all(&unreadable).unwrap();
+        assert!(Settings::update(&unreadable, |s| s.agents = true).is_err());
+        let _ = fs::remove_dir_all(folder);
     }
 
     #[test]

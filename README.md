@@ -56,7 +56,7 @@ bundled brain.
 - **Say a task:** hold **Ctrl+Space**, talk, let go. The popover shows what the
   brain heard and what it does, with the same mode and app.
 - **Hands-free:** turn on **Listen for "Hey glide"** in the tray menu, pick
-  **Drive** once (glide keeps the mode and app you pick), and say "Hey glide, open
+  **Drive** once (glide keeps the mode and app of your last task), and say "Hey glide, open
   Notepad". Windows' own speech engine
   listens for the wake phrase offline; only what follows it is sent.
 - **Pick the model:** right-click the icon, **Model**. A model is offered when

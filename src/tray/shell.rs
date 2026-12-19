@@ -392,9 +392,7 @@ fn watch_agents() {
 }
 
 fn save_agents(on: bool) {
-    let mut settings = Settings::load(&settings_file());
-    settings.agents = on;
-    if let Err(e) = settings.save(&settings_file()) {
+    if let Err(e) = Settings::update(&settings_file(), |s| s.agents = on) {
         show_error(&format!("glide could not save this choice: {e}"));
     }
 }
@@ -435,9 +433,7 @@ fn stop_hands_free() {
 }
 
 fn save_hands_free(on: bool) {
-    let mut settings = Settings::load(&settings_file());
-    settings.hands_free = on;
-    if let Err(e) = settings.save(&settings_file()) {
+    if let Err(e) = Settings::update(&settings_file(), |s| s.hands_free = on) {
         show_error(&format!("glide could not save this choice: {e}"));
     }
 }
@@ -768,9 +764,8 @@ fn switch_model(model: &'static Model) {
     if unchanged || starting {
         return;
     }
-    let mut settings = Settings::load(&settings_file());
-    settings.model = Some(model.spec.to_string());
-    let saved = settings.save(&settings_file());
+    let spec = model.spec.to_string();
+    let saved = Settings::update(&settings_file(), |s| s.model = Some(spec));
     // Stop the old brain before the new one opens the log; its app session
     // goes with it and reconnects to the new one.
     with_tray(|tray| {
@@ -818,8 +813,7 @@ Allow Drive? You are asked once; it stays allowed until you remove drive=allowed
 /// Whether the user allows Drive: asked once, the yes is kept.
 pub fn drive_allowed(owner: HWND) -> bool {
     let file = settings_file();
-    let mut settings = Settings::load(&file);
-    if settings.drive_allowed {
+    if Settings::load(&file).drive_allowed {
         return true;
     }
     // SAFETY: a modal box owned by the popover; the strings live through it.
@@ -834,8 +828,7 @@ pub fn drive_allowed(owner: HWND) -> bool {
     if answer != IDYES {
         return false;
     }
-    settings.drive_allowed = true;
-    if let Err(e) = settings.save(&file) {
+    if let Err(e) = Settings::update(&file, |s| s.drive_allowed = true) {
         show_error(&format!(
             "Drive is allowed for now, but glide could not save that: {e}"
         ));

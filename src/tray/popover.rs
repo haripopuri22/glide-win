@@ -455,7 +455,7 @@ fn start_request(
         with_popover(|p| p.asking = false);
         if !allowed {
             // Not kept for the next run, or the next spoken task, either.
-            pick_mode(TaskMode::DryRun);
+            back_to_dry_run();
             show_output(DRIVE_DECLINED);
             return false;
         }
@@ -476,7 +476,7 @@ fn start_request(
     });
     match started {
         Ok((task, echo)) => {
-            keep_app(&app);
+            keep_task_choice(mode, &app);
             with_popover(|p| p.task = Some(task));
             show_output(&echo);
             set_running(true);
@@ -514,48 +514,48 @@ fn saved_mode() -> TaskMode {
         .unwrap_or(TaskMode::DryRun)
 }
 
-/// A mode was picked: say what it does, and keep it for the next run, so
-/// a spoken task ("Hey glide, ...") runs in it with no click first.
+/// A mode was picked: say what it does. It is kept once a task runs in
+/// it, so Drive is never kept before it is allowed.
 fn mode_picked() {
     if let Some(mode_box) = with_popover(|p| p.mode_box) {
-        keep_mode(selected_mode(mode_box));
+        show_mode_note(selected_mode(mode_box));
     }
 }
 
-/// Pick `mode` in the popover, and keep it.
-fn pick_mode(mode: TaskMode) {
-    let Some(mode_box) = with_popover(|p| p.mode_box) else {
-        return;
-    };
-    let place = TaskMode::ALL.iter().position(|m| *m == mode).unwrap_or(0);
-    // SAFETY: our own combo box.
-    unsafe { SendMessageW(mode_box, CB_SETCURSEL, Some(WPARAM(place)), None) };
-    keep_mode(mode);
-}
-
-/// The app a task ran with, kept with the mode for the next run.
-fn keep_app(app: &str) {
-    let mut settings = Settings::load(&settings_file());
-    let app = app.trim();
-    settings.app = (!app.is_empty()).then(|| app.to_string());
-    if let Err(e) = settings.save(&settings_file()) {
-        show_output(&format!("glide could not keep this app for next time: {e}"));
-    }
-}
-
-fn keep_mode(mode: TaskMode) {
+fn show_mode_note(mode: TaskMode) {
     let Some(note) = with_popover(|p| p.note) else {
         return;
     };
     let text = HSTRING::from(mode.note());
     // SAFETY: our own static control.
     let _ = unsafe { SetWindowTextW(note, &text) };
-    let mut settings = Settings::load(&settings_file());
-    settings.mode = Some(mode.flag().to_string());
-    if let Err(e) = settings.save(&settings_file()) {
-        show_output(&format!(
-            "glide could not keep this mode for next time: {e}"
-        ));
+}
+
+/// Drive was declined: pick Dry run, and keep it, so the next spoken task
+/// does not ask again.
+fn back_to_dry_run() {
+    let Some(mode_box) = with_popover(|p| p.mode_box) else {
+        return;
+    };
+    // SAFETY: our own combo box; Dry run is the first item.
+    unsafe { SendMessageW(mode_box, CB_SETCURSEL, Some(WPARAM(0)), None) };
+    show_mode_note(TaskMode::DryRun);
+    keep(|s| s.mode = Some(TaskMode::DryRun.flag().to_string()));
+}
+
+/// A task started: keep its mode and app for the next run, so a spoken
+/// task ("Hey glide, ...") runs the same way with no click first.
+fn keep_task_choice(mode: TaskMode, app: &str) {
+    let app = app.trim();
+    keep(|s| {
+        s.mode = Some(mode.flag().to_string());
+        s.app = (!app.is_empty()).then(|| app.to_string());
+    });
+}
+
+fn keep(change: impl FnOnce(&mut Settings)) {
+    if let Err(e) = Settings::update(&settings_file(), change) {
+        show_output(&format!("glide could not keep this for next time: {e}"));
     }
 }
 
