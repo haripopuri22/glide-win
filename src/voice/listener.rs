@@ -34,6 +34,10 @@ const WAKE_GRAMMAR: u64 = 1;
 const DICTATION_GRAMMAR: u64 = 2;
 /// The grammar is English (United States): its phrases are English words.
 const ENGLISH_US: &str = "409";
+/// Speech longer than this with no result is taken to have ended.
+const LONGEST_UTTERANCE: Duration = Duration::from_secs(30);
+/// WAVEFORMATEX format tags of plain PCM.
+const PCM_FORMATS: [u16; 2] = [1, 0xFFFE];
 
 /// What `HandsFree` heard.
 pub enum Event {
@@ -53,6 +57,8 @@ pub struct HandsFree {
     wake: Wake,
     /// When the speech now being heard began, until its result comes.
     speaking_since: Option<Instant>,
+    /// Whether a request was awaited after the last call.
+    awaiting: bool,
 }
 
 impl HandsFree {
@@ -71,13 +77,13 @@ impl HandsFree {
             listener,
             wake: Wake::default(),
             speaking_since: None,
+            awaiting: false,
         }
     }
 
     /// The next thing to act on, waiting up to `wait`; None when nothing
     /// was heard for glide in that time.
     pub fn next(&mut self, wait: Duration) -> Result<Option<Event>, String> {
-        let was_awaiting = self.listener.dictating;
         let event = match self.listener.next(wait)? {
             Some(Recognized::SpeechStarted) => {
                 self.speaking_since = Some(Instant::now());
@@ -91,27 +97,36 @@ impl HandsFree {
                 // Judged by when it was said: a request begun in the wait
                 // counts, however long it takes to say.
                 let said = self.speaking_since.take().unwrap_or_else(Instant::now);
-                match self.wake.heard(&heard, said) {
-                    Next::Send => Some(Event::Request(pcm)),
-                    Next::AwaitRequest => Some(Event::Woke),
-                    Next::Ignore => None,
+                match (self.wake.heard(&heard, said), pcm) {
+                    (Next::Send, Some(pcm)) => Some(Event::Request(pcm)),
+                    (Next::Send, None) => None,
+                    (Next::AwaitRequest, _) => Some(Event::Woke),
+                    (Next::Ignore, _) => None,
                 }
             }
-            Some(Recognized::Ended) => Some(Event::Ended),
+            Some(Recognized::Ended) => {
+                self.speaking_since = None;
+                Some(Event::Ended)
+            }
             None => None,
         };
         let awaiting = self.is_awaiting();
-        if let Err(e) = self.listener.hear_anything(awaiting) {
+        let was_awaiting = std::mem::replace(&mut self.awaiting, awaiting);
+        if let Err(e) = self.listener.hear_anything(self.awaiting) {
             // Tried again on the next call; what was heard is not lost.
             eprintln!("hands-free: {e}");
         }
-        Ok(event.or_else(|| (was_awaiting && !awaiting).then_some(Event::NoRequest)))
+        Ok(event.or_else(|| (was_awaiting && !self.awaiting).then_some(Event::NoRequest)))
     }
 
     /// A request may still come: the wait is on, or speech begun in it
-    /// is still being said.
+    /// is still being said (for no longer than any utterance takes).
     fn is_awaiting(&self) -> bool {
-        let since = self.speaking_since.unwrap_or_else(Instant::now);
+        let now = Instant::now();
+        let since = self
+            .speaking_since
+            .filter(|since| now.duration_since(*since) < LONGEST_UTTERANCE)
+            .unwrap_or(now);
         self.wake.is_awaiting(since)
     }
 }
@@ -124,7 +139,9 @@ enum Recognized {
     Unrecognized,
     Utterance {
         heard: Heard,
-        pcm: Vec<u8>,
+        /// Its audio; None when it could not be read (a wake phrase alone
+        /// needs none).
+        pcm: Option<Vec<u8>>,
     },
     /// The end of the input.
     Ended,
@@ -280,8 +297,11 @@ unsafe fn read(event: SPEVENT) -> Option<Recognized> {
         }
         return Some(Recognized::Unrecognized);
     }
-    if id != SPEI_RECOGNITION.0 || event.lParam.0 == 0 {
+    if id != SPEI_RECOGNITION.0 {
         return None;
+    }
+    if event.lParam.0 == 0 {
+        return Some(Recognized::Unrecognized);
     }
     // SAFETY: a recognition event's lParam is its result, ours to release.
     let result = unsafe { ISpRecoResult::from_raw(event.lParam.0 as *mut c_void) };
@@ -381,7 +401,9 @@ unsafe fn utterance(result: &ISpRecoResult) -> Result<Recognized, String> {
         };
         Ok(Recognized::Utterance {
             heard: Heard::from_engine(&words, grammar == WAKE_GRAMMAR, confidence),
-            pcm: audio(result)?,
+            pcm: audio(result)
+                .inspect_err(|e| eprintln!("hands-free: no audio for an utterance: {e}"))
+                .ok(),
         })
     }
 }
@@ -402,12 +424,18 @@ unsafe fn audio(result: &ISpRecoResult) -> Result<Vec<u8>, String> {
         if format.is_null() {
             return Err("the speech engine gave audio of no known format".into());
         }
-        let (rate, channels, bits) = (
+        let (tag, rate, channels, bits) = (
+            (*format).wFormatTag,
             (*format).nSamplesPerSec,
             (*format).nChannels,
             (*format).wBitsPerSample,
         );
         CoTaskMemFree(Some(format as *const c_void));
+        if !PCM_FORMATS.contains(&tag) {
+            return Err(format!(
+                "the speech engine gave audio of format {tag}, not PCM"
+            ));
+        }
         let mut pcm = Vec::new();
         let mut buffer = [0u8; 16 * 1024];
         loop {
