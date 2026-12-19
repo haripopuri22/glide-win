@@ -198,6 +198,10 @@ fn tray_running() -> bool {
 /// Who has Ctrl+Space: what the running tray wrote down, or, with no tray,
 /// whether doctor can take the keys.
 fn talk_key_state(tray_running: bool, tray: Option<&TrayState>) -> TalkKey {
+    // Turned off by the user: whether another app has it does not matter.
+    if !tray_running && Settings::load(&settings_file()).talk_key_off {
+        return TalkKey::Off;
+    }
     if !tray_running {
         return if talk_key_free() {
             TalkKey::Free
