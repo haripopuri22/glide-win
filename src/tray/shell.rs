@@ -13,6 +13,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
+use std::time::Duration;
 
 use windows::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM,
@@ -58,6 +59,9 @@ const MENU_QUIT: usize = 3;
 const MENU_AGENTS: usize = 4;
 const MENU_OPEN_AGENTS_LOG: usize = 5;
 const MENU_HANDS_FREE: usize = 6;
+/// Hands-free hears an utterance only after the silence that ends it: what
+/// was said in a push to talk arrives just after the keys come up.
+const AFTER_PUSH_TO_TALK: Duration = Duration::from_secs(2);
 /// What hands-free listening says when "Hey glide" was heard alone.
 const WOKE_LINE: &str = "listening... say what to do";
 /// The Model submenu's items are this plus their place in `MODELS`.
@@ -441,14 +445,15 @@ fn save_hands_free(on: bool) {
 /// What hands-free listening heard: "Hey glide" alone, a request, or why
 /// it stopped (then it is off until glide starts again or it is turned on
 /// again: the saved choice stays, as the cause may pass, a headset
-/// unplugged). While the talk keys are held, the push to talk is the
-/// request: what hands-free heard meanwhile is set aside.
+/// unplugged). While the talk keys are held, and just after, the push to
+/// talk is the request: what hands-free heard meanwhile is set aside.
 fn hands_free_heard() {
     let heard = with_tray(|tray| tray.hands_free.as_ref().map(Listening::take))
         .flatten()
         .unwrap_or_default();
     for heard in heard {
-        if talk_key::is_held() && !matches!(heard, hands_free::Heard::Failed(_)) {
+        let pushed = talk_key::held_within(AFTER_PUSH_TO_TALK);
+        if pushed && !matches!(heard, hands_free::Heard::Failed(_)) {
             if let hands_free::Heard::Request(wav) = heard {
                 let _ = std::fs::remove_file(wav);
             }

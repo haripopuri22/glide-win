@@ -68,6 +68,11 @@ pub fn is_held() -> bool {
     TALK.with_borrow(|talk| talk.hold.is_held())
 }
 
+/// Whether a push to talk is under way, or ended less than `lately` ago.
+pub fn held_within(lately: Duration) -> bool {
+    TALK.with_borrow(|talk| talk.hold.was_held_within(lately, Instant::now()))
+}
+
 /// The keys went down: start recording, and watch for their release.
 /// Call `finish` first if one is under way.
 pub fn pressed(window: HWND) -> Result<(), String> {
