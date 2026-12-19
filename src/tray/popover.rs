@@ -449,6 +449,8 @@ fn start_request(
         let allowed = super::shell::drive_allowed(window);
         with_popover(|p| p.asking = false);
         if !allowed {
+            // Not kept for the next run, or the next spoken task, either.
+            pick_mode(TaskMode::DryRun);
             show_output(DRIVE_DECLINED);
             return false;
         }
@@ -486,7 +488,8 @@ fn start_request(
     }
 }
 
-const DRIVE_DECLINED: &str = "Drive is off: you said no. Pick it again to be asked again.";
+const DRIVE_DECLINED: &str =
+    "Drive is off: you said no, so Dry run is picked. Pick Drive again to be asked again.";
 
 fn selected_mode(mode_box: HWND) -> TaskMode {
     // SAFETY: our own combo box.
@@ -508,10 +511,26 @@ fn saved_mode() -> TaskMode {
 /// A mode was picked: say what it does, and keep it for the next run, so
 /// a spoken task ("Hey glide, ...") runs in it with no click first.
 fn mode_picked() {
-    let Some((mode_box, note)) = with_popover(|p| (p.mode_box, p.note)) else {
+    if let Some(mode_box) = with_popover(|p| p.mode_box) {
+        keep_mode(selected_mode(mode_box));
+    }
+}
+
+/// Pick `mode` in the popover, and keep it.
+fn pick_mode(mode: TaskMode) {
+    let Some(mode_box) = with_popover(|p| p.mode_box) else {
         return;
     };
-    let mode = selected_mode(mode_box);
+    let place = TaskMode::ALL.iter().position(|m| *m == mode).unwrap_or(0);
+    // SAFETY: our own combo box.
+    unsafe { SendMessageW(mode_box, CB_SETCURSEL, Some(WPARAM(place)), None) };
+    keep_mode(mode);
+}
+
+fn keep_mode(mode: TaskMode) {
+    let Some(note) = with_popover(|p| p.note) else {
+        return;
+    };
     let text = HSTRING::from(mode.note());
     // SAFETY: our own static control.
     let _ = unsafe { SetWindowTextW(note, &text) };
