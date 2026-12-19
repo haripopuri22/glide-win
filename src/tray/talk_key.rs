@@ -5,6 +5,7 @@
 
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -65,6 +66,11 @@ pub fn unregister(window: HWND) {
 /// Whether a push to talk is under way.
 pub fn is_held() -> bool {
     TALK.with_borrow(|talk| talk.hold.is_held())
+}
+
+/// Whether a push to talk is under way, or ended less than `lately` ago.
+pub fn held_within(lately: Duration) -> bool {
+    TALK.with_borrow(|talk| talk.hold.was_held_within(lately, Instant::now()))
 }
 
 /// The keys went down: start recording, and watch for their release.
@@ -156,14 +162,18 @@ fn keys_down() -> bool {
 
 /// `%LOCALAPPDATA%\glide\voice\talk-<time>.wav`: a file of its own for
 /// each push to talk, deleted once heard.
-fn save(recording: &Recording) -> Result<PathBuf, String> {
+/// Saves a recording under a name of its own: push to talk and hands-free
+/// save from two threads, maybe in the same millisecond.
+pub(super) fn save(recording: &Recording) -> Result<PathBuf, String> {
+    static SAVED: AtomicU32 = AtomicU32::new(0);
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|since| since.as_millis())
         .unwrap_or_default();
+    let count = SAVED.fetch_add(1, Ordering::Relaxed);
     let path = crate::data_folder()
         .join("voice")
-        .join(format!("talk-{stamp}.wav"));
+        .join(format!("talk-{stamp}-{count}.wav"));
     let cannot = |e: std::io::Error| format!("cannot save the recording: {e}");
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder).map_err(cannot)?;

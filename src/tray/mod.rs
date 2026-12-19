@@ -4,6 +4,8 @@
 #[cfg(windows)]
 mod agents;
 #[cfg(windows)]
+mod hands_free;
+#[cfg(windows)]
 mod popover;
 #[cfg(windows)]
 mod shell;

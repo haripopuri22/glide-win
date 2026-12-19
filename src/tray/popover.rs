@@ -108,9 +108,10 @@ fn open(brain: &BrainStatus) -> Option<(HWND, HWND)> {
     Some((window, task_box))
 }
 
-/// The talk keys are held: say so, without taking the focus. False when
-/// a task is still running, which the user is told instead.
-pub fn show_listening(brain: &BrainStatus, keys: &str) -> bool {
+/// glide is listening (the talk keys are held, or "Hey glide" was heard):
+/// say so with `line`, without taking the focus. False when a task is
+/// still running, which the user is told instead.
+pub fn show_listening(brain: &BrainStatus, line: &str) -> bool {
     if !show_quietly(brain) {
         return false;
     }
@@ -119,7 +120,7 @@ pub fn show_listening(brain: &BrainStatus, keys: &str) -> bool {
         return false;
     }
     with_popover(|p| p.output.clear());
-    show_output(&format!("listening... release {keys} to send"));
+    show_output(line);
     true
 }
 

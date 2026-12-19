@@ -16,6 +16,9 @@ pub struct Settings {
     /// The user said yes, once, to Drive: glide may use their mouse and
     /// keyboard when they pick Drive.
     pub drive_allowed: bool,
+    /// The tray listens for "Hey glide", on this computer, to take a
+    /// request with no key held.
+    pub hands_free: bool,
 }
 
 impl Settings {
@@ -30,6 +33,7 @@ impl Settings {
                 }
                 Some(("agents", value)) => settings.agents = value.trim() == "on",
                 Some(("drive", value)) => settings.drive_allowed = value.trim() == "allowed",
+                Some(("hands_free", value)) => settings.hands_free = value.trim() == "on",
                 _ => {}
             }
         }
@@ -47,6 +51,9 @@ impl Settings {
         }
         if self.drive_allowed {
             text.push_str("drive=allowed\n");
+        }
+        if self.hands_free {
+            text.push_str("hands_free=on\n");
         }
         text
     }
@@ -97,6 +104,18 @@ mod tests {
     }
 
     #[test]
+    fn hands_free_is_off_unless_turned_on() {
+        assert!(!Settings::parse("agents=on").hands_free);
+        assert!(Settings::parse("hands_free=on").hands_free);
+        assert!(!Settings::parse("hands_free=yes").hands_free);
+        let on = Settings {
+            hands_free: true,
+            ..Settings::default()
+        };
+        assert_eq!(Settings::parse(&on.to_text()), on);
+    }
+
+    #[test]
     fn unknown_and_empty_lines_are_ignored() {
         let settings = Settings::parse("theme=dark\nmodel=\n\nother");
         assert_eq!(settings, Settings::default());
@@ -111,6 +130,7 @@ mod tests {
             model: Some("fake:demo".into()),
             agents: true,
             drive_allowed: true,
+            hands_free: true,
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);

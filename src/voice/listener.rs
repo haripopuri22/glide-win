@@ -164,6 +164,20 @@ impl HandsFree {
     }
 }
 
+/// Whether hands-free can listen on this PC: Windows' engine starts with
+/// glide's grammar, over a moment of silence rather than the microphone.
+/// COM must be initialized on this thread.
+pub fn engine_ready() -> Result<(), String> {
+    let mut silence = super::Recording::new();
+    silence.push(&[0; SAMPLE_RATE as usize / 5]);
+    let file = std::env::temp_dir().join(format!("glide-engine-check-{}.wav", std::process::id()));
+    std::fs::write(&file, silence.to_wav())
+        .map_err(|e| format!("cannot write a test sound: {e}"))?;
+    let started = Listener::on_wav(&file).map(drop);
+    let _ = std::fs::remove_file(&file);
+    started
+}
+
 /// What the engine gave.
 enum Recognized {
     /// Someone began speaking.

@@ -55,6 +55,9 @@ bundled brain.
   into a launcher that runs what is typed (Run, Start search, File Explorer).
 - **Say a task:** hold **Ctrl+Space**, talk, let go. The popover shows what the
   brain heard and what it does, with the same mode and app.
+- **Hands-free:** turn on **Listen for "Hey glide"** in the tray menu, pick
+  **Drive**, and say "Hey glide, open Notepad". Windows' own speech engine
+  listens for the wake phrase offline; only what follows it is sent.
 - **Pick the model:** right-click the icon, **Model**. A model is offered when
   its key is in your environment (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
   `GEMINI_API_KEY`, `OPENROUTER_API_KEY`); **Demo** runs offline. Speech is
@@ -121,6 +124,19 @@ and touches only windows it opened itself.
 ```powershell
 cargo build --release --examples
 powershell -NoProfile -File tests\desktop\run.ps1 -Glide <folder with glide.exe> -Tier fixture,apps,safety,others
+```
+
+Hands-free has two checks of its own. `tests\desktop\wake_probe.ps1` runs
+Windows' speech engine over Windows' voices with glide's wake grammar (no
+model, no key). `tests\desktop\hands_free.ps1` starts the tray with
+hands-free on and a spoken WAV in place of the microphone, in Dry run, and
+checks what the brain heard: "Hey glide, open Notepad", "Hey glide", a pause,
+"Open Notepad", and near-sounding speech that must run nothing. It needs an
+installed glide (or the release zip unpacked) and `OPENAI_API_KEY`, and it
+never moves the mouse or types.
+
+```powershell
+powershell -NoProfile -File tests\desktop\hands_free.ps1 -Glide "$env:LOCALAPPDATA\Programs\glide"
 ```
 
 ## Build
