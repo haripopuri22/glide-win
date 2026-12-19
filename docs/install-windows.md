@@ -200,7 +200,7 @@ running, the MCP server only sees the screen itself, in dry run.
 | `%LOCALAPPDATA%\glide\settings.txt` | the model you picked and whether agents may use glide; never keys |
 | `%LOCALAPPDATA%\glide\logs\brain.log` | the brain's log (tray menu: **Open the brain's log**) |
 | `%LOCALAPPDATA%\glide\logs\agents.log` | the agents' session (tray menu: **Open the agents' log**) |
-| `%LOCALAPPDATA%\glide\logs\tasks.log` | every task: what was asked, its lines, how it ended, and why a failed one stopped (the old one: `tasks.old.log`) |
+| `%LOCALAPPDATA%\glide\logs\tasks.log` | every task: what was asked (what the brain heard, for a spoken one), its lines, how it ended, and why a failed one stopped. It stays on your PC until it passes 1 MiB, then is kept once more as `tasks.old.log`: delete both to clear it, and do not say or type a password as a task |
 | `%LOCALAPPDATA%\glide\voice` | a recording, only until its task ends |
 
 ## Uninstall

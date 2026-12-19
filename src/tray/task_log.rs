@@ -22,6 +22,10 @@ pub struct TaskLog {
     brain_log: PathBuf,
     /// Where the brain's log ended when the task started.
     brain_log_from: u64,
+    /// That log's first line, which says when its brain started: another
+    /// one means the brain restarted (a model switch) and its log began
+    /// again.
+    brain_log_first: Option<String>,
 }
 
 impl TaskLog {
@@ -42,6 +46,7 @@ impl TaskLog {
             started: Instant::now(),
             brain_log: brain_log.to_path_buf(),
             brain_log_from: fs::metadata(brain_log).map_or(0, |m| m.len()),
+            brain_log_first: first_line(brain_log),
         }
     }
 
@@ -73,9 +78,9 @@ impl TaskLog {
             return "(the brain's log could not be read)".into();
         };
         let end = log.metadata().map_or(0, |m| m.len());
-        // Shorter than at the start: the brain restarted (a model switch)
-        // and its log began again.
-        let start = if end < self.brain_log_from {
+        // Begun again, or shorter than at the start: the brain restarted.
+        let begun_again = first_line(&self.brain_log) != self.brain_log_first;
+        let start = if end < self.brain_log_from || begun_again {
             0
         } else {
             self.brain_log_from
@@ -88,6 +93,13 @@ impl TaskLog {
         let _ = log.take(end - from).read_to_end(&mut bytes);
         String::from_utf8_lossy(&bytes).into_owned()
     }
+}
+
+fn first_line(file: &Path) -> Option<String> {
+    let mut start = [0u8; 256];
+    let read = File::open(file).and_then(|mut f| f.read(&mut start)).ok()?;
+    let start = String::from_utf8_lossy(&start[..read]).into_owned();
+    start.lines().next().map(str::to_string)
 }
 
 /// The log for appending, started over (the old one kept as
@@ -155,9 +167,11 @@ mod tests {
     fn a_brain_log_begun_again_is_read_from_its_start() {
         let folder = folder("restarted");
         let (log, brain) = (folder.join("tasks.log"), folder.join("brain.log"));
-        fs::write(&brain, "x".repeat(5000)).unwrap();
+        fs::write(&brain, "brain started at 1\n".to_string() + &"x".repeat(50)).unwrap();
         let task = TaskLog::start(&log, "> open mail", &brain);
-        fs::write(&brain, "new brain: REFUSED click\n").unwrap();
+        // Longer than before, but begun again.
+        let again = "brain started at 2\nnew brain: REFUSED click\n";
+        fs::write(&brain, again.to_string() + &"y".repeat(100)).unwrap();
         task.finish("(stopped, exit code 1)", true);
         let text = fs::read_to_string(&log).unwrap();
         assert!(text.contains("new brain: REFUSED click"), "{text}");
