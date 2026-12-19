@@ -42,8 +42,9 @@ pub const LEAST_CONFIDENCE: f32 = 0.5;
 /// Below this, what follows a lone wake phrase is taken for noise and the
 /// wait goes on. Dictation scored Windows' voices' requests 0.26 and up.
 pub const LEAST_REQUEST_CONFIDENCE: f32 = 0.2;
-/// How long "Hey glide" said alone waits for the request.
-pub const FOLLOW_UP: Duration = Duration::from_secs(8);
+/// How long "Hey glide" said alone waits for the request, from when it
+/// began: saying it and the silence after it take about 2 s of this.
+pub const FOLLOW_UP: Duration = Duration::from_secs(10);
 /// Greetings with no request in them, dictated while a request is awaited:
 /// the wake phrase again, or a bare "hey" or "okay".
 const GREETINGS: [&str; 3] = ["hey glide", "hey", "okay"];

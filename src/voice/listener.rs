@@ -95,6 +95,16 @@ impl HandsFree {
                 self.speaking_since = None;
                 None
             }
+            Some(Recognized::Unreadable(why)) => {
+                // While a request is awaited it was likely the request;
+                // otherwise most likely not for glide.
+                let began = self.speech_began();
+                let awaited = self.wake.is_awaiting(began);
+                if !awaited {
+                    eprintln!("hands-free: skipped an utterance: {why}");
+                }
+                awaited.then_some(Event::Unheard(why))
+            }
             Some(Recognized::Utterance { heard, pcm }) => {
                 // Judged by when it was said: a request begun in the wait
                 // counts, however long it takes to say.
@@ -149,6 +159,8 @@ enum Recognized {
     SpeechStarted,
     /// The speech ended in nothing the engine could make out.
     Unrecognized,
+    /// The engine made out something, but its result could not be read.
+    Unreadable(String),
     Utterance {
         heard: Heard,
         /// Its audio, or why it could not be read (a wake phrase alone
@@ -320,10 +332,7 @@ unsafe fn read(event: SPEVENT) -> Option<Recognized> {
     // SAFETY: plain reads of the result.
     match unsafe { utterance(&result) } {
         Ok(heard) => Some(heard),
-        Err(e) => {
-            eprintln!("hands-free: skipped an utterance: {e}");
-            Some(Recognized::Unrecognized)
-        }
+        Err(why) => Some(Recognized::Unreadable(why)),
     }
 }
 
