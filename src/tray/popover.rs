@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{DEFAULT_GUI_FONT, GetStockObject};
@@ -51,6 +51,9 @@ const OUTPUT_LINES: usize = 500;
 const NEXT_TIMER: usize = 1;
 /// How soon it does, and how often it looks again while keys are down.
 const NEXT_AFTER_MS: u32 = 300;
+const WAITING: &str = "Spoken requests are waiting their turn: press Stop to clear them.";
+/// How long the next request waits for the talk keys to come up.
+const LONGEST_KEY_WAIT: Duration = Duration::from_secs(30);
 const BUSY: &str = "A task is still running: stop it first.";
 
 struct Popover {
@@ -79,6 +82,8 @@ struct Popover {
     waiting: Waiting<Said>,
     /// The running task clicks and types (Drive, Background).
     driving: bool,
+    /// Since when the next request has waited for the talk keys.
+    keys_down_since: Option<Instant>,
 }
 
 impl Popover {
@@ -264,9 +269,15 @@ fn start_next_waiting(window: HWND) {
     // wait for the keys to come up (a push to talk joins the line).
     let types = matches!(mode, TaskMode::Drive | TaskMode::Background);
     if types && (super::talk_key::is_held() || super::talk_key::any_key_down()) {
-        start_next_soon();
+        let since = with_popover(|p| *p.keys_down_since.get_or_insert_with(Instant::now));
+        if since.is_some_and(|since| since.elapsed() > LONGEST_KEY_WAIT) {
+            drop_waiting("Ctrl or Space stayed down");
+        } else {
+            start_next_soon();
+        }
         return;
     }
+    with_popover(|p| p.keys_down_since = None);
     let Some(Some((said, brain))) =
         with_popover(|p| p.waiting.take_next().map(|said| (said, p.brain.clone())))
     else {
@@ -283,8 +294,9 @@ fn start_next_waiting(window: HWND) {
 /// Every waiting request goes, its recording deleted, saying `why`.
 fn drop_waiting(why: &str) {
     let dropped = take_waiting();
-    // The agents waited for the line to end.
+    // The agents, and the Run button, waited for the line to end.
     if !task_running() {
+        set_running(false);
         super::shell::resume_agents();
     }
     if !dropped.is_empty() {
@@ -297,6 +309,7 @@ fn drop_waiting(why: &str) {
 
 /// Every waiting request taken out, its recording deleted.
 fn take_waiting() -> Vec<Said> {
+    with_popover(|p| p.keys_down_since = None);
     let dropped = with_popover(|p| p.waiting.drop_all()).unwrap_or_default();
     for said in &dropped {
         let _ = std::fs::remove_file(&said.wav);
@@ -473,6 +486,7 @@ fn create(brain: BrainStatus) -> windows::core::Result<Popover> {
             recent: RecentTasks::default(),
             waiting: Waiting::default(),
             driving: false,
+            keys_down_since: None,
         })
     }
 }
@@ -621,7 +635,8 @@ fn start_request(
         return false;
     };
     if busy {
-        show_output(BUSY);
+        let waiting = with_popover(|p| p.task.is_none() && !p.waiting.is_empty());
+        show_output(if waiting == Some(true) { WAITING } else { BUSY });
         return false;
     }
     let (mode, app) = (selected_mode(mode_box), window_text(app_box));
@@ -784,8 +799,12 @@ fn start_task(
     .map_err(|e| format!("cannot start glide.exe: {e}"))
 }
 
+/// Stop the running task; with none running, clear the waiting line.
 fn stop_task() {
-    with_popover(|p| p.task.as_ref().map(TaskProcess::stop));
+    let running = with_popover(|p| p.task.as_ref().map(TaskProcess::stop).is_some());
+    if running == Some(false) {
+        drop_waiting("you pressed Stop");
+    }
 }
 
 fn take_task_events() {
@@ -806,8 +825,9 @@ fn take_task_events() {
                     let _ = std::fs::remove_file(speech);
                 }
                 show_output(&finished_line(code));
-                set_running(false);
                 run_waiting(code == Some(0));
+                // Requests waiting keep Stop on, to clear them.
+                set_running(task_running());
                 if !task_running() {
                     super::shell::resume_agents();
                 }
