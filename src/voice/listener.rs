@@ -84,7 +84,10 @@ impl HandsFree {
     }
 
     /// The next thing to act on, waiting up to `wait`; None when nothing
-    /// was heard for glide in that time.
+    /// was heard for glide in that time. Call it again at once, whatever
+    /// was heard: the wait for a request runs on the time each event is
+    /// taken here, and dictation switches only here. A file is read faster
+    /// than it would be said, so over a WAV the wait is wall-clock time.
     pub fn next(&mut self, wait: Duration) -> Result<Option<Event>, String> {
         let event = match self.listener.next(wait)? {
             Some(Recognized::SpeechStarted) => {
