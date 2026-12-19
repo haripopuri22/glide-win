@@ -151,6 +151,12 @@ impl Wake {
         Next::Ignore
     }
 
+    /// Stop waiting for a request: the one awaited was heard, if not
+    /// understood.
+    pub fn stop_waiting(&mut self) {
+        self.awaiting_until = None;
+    }
+
     /// Whether the request after a lone wake phrase may still come.
     pub fn is_awaiting(&self, now: Instant) -> bool {
         self.awaiting_until.is_some_and(|until| now < until)

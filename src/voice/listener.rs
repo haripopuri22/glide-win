@@ -99,11 +99,13 @@ impl HandsFree {
                 // While a request is awaited it was likely the request;
                 // otherwise most likely not for glide.
                 let began = self.speech_began();
-                let awaited = self.wake.is_awaiting(began);
-                if !awaited {
+                if self.wake.is_awaiting(began) {
+                    self.wake.stop_waiting();
+                    Some(Event::Unheard(why))
+                } else {
                     eprintln!("hands-free: skipped an utterance: {why}");
+                    None
                 }
-                awaited.then_some(Event::Unheard(why))
             }
             Some(Recognized::Utterance { heard, pcm }) => {
                 // Judged by when it was said: a request begun in the wait
@@ -122,6 +124,10 @@ impl HandsFree {
             }
             None => None,
         };
+        // Dictation is on from here, as soon as the wake phrase is heard.
+        // Known limit: a request begun before the engine takes the switch
+        // (a moment after the silence that ended "Hey glide") is not
+        // heard; the wait then ends with NoRequest, to say it again.
         let awaiting = self.is_awaiting();
         let was_awaiting = std::mem::replace(&mut self.awaiting, awaiting);
         if let Err(e) = self.listener.hear_anything(self.awaiting) {
@@ -406,6 +412,9 @@ unsafe fn utterance(result: &ISpRecoResult) -> Result<Recognized, String> {
         let phrase = result
             .GetPhrase()
             .map_err(|e| failed("read a result", &e))?;
+        if phrase.is_null() {
+            return Err("the speech engine gave a result with no phrase".into());
+        }
         let grammar = (*phrase).Base.ullGrammarID;
         let confidence = (*phrase).Base.Rule.SREngineConfidence;
         CoTaskMemFree(Some(phrase as *const c_void));
@@ -464,7 +473,8 @@ unsafe fn audio(result: &ISpRecoResult) -> Result<Vec<u8>, String> {
                 buffer.len() as u32,
                 Some(&mut read),
             );
-            if status.is_err() || read == 0 {
+            status.ok().map_err(|e| failed("read the audio", &e))?;
+            if read == 0 {
                 break;
             }
             pcm.extend_from_slice(&buffer[..read as usize]);
