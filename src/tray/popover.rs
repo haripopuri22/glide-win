@@ -272,6 +272,11 @@ fn create(brain: BrainStatus) -> windows::core::Result<Popover> {
             (app_x, MARGIN + 32, MARGIN + inner - app_x, 24),
             ID_APP,
         )?;
+        // The app goes with the mode: Background needs one, and Drive
+        // named one stays inside it.
+        if let Some(app) = Settings::load(&settings_file()).app {
+            let _ = SetWindowTextW(app_box, &HSTRING::from(app));
+        }
         let note_text = HSTRING::from(mode.note());
         let note = child(
             window,
@@ -471,6 +476,7 @@ fn start_request(
     });
     match started {
         Ok((task, echo)) => {
+            keep_app(&app);
             with_popover(|p| p.task = Some(task));
             show_output(&echo);
             set_running(true);
@@ -525,6 +531,16 @@ fn pick_mode(mode: TaskMode) {
     // SAFETY: our own combo box.
     unsafe { SendMessageW(mode_box, CB_SETCURSEL, Some(WPARAM(place)), None) };
     keep_mode(mode);
+}
+
+/// The app a task ran with, kept with the mode for the next run.
+fn keep_app(app: &str) {
+    let mut settings = Settings::load(&settings_file());
+    let app = app.trim();
+    settings.app = (!app.is_empty()).then(|| app.to_string());
+    if let Err(e) = settings.save(&settings_file()) {
+        show_output(&format!("glide could not keep this app for next time: {e}"));
+    }
 }
 
 fn keep_mode(mode: TaskMode) {

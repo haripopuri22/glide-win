@@ -21,6 +21,8 @@ pub struct Settings {
     pub hands_free: bool,
     /// The popover's mode last picked, by its Freefall name (`drive`).
     pub mode: Option<String>,
+    /// The app named in the popover for the last task (`notepad`).
+    pub app: Option<String>,
 }
 
 impl Settings {
@@ -36,10 +38,8 @@ impl Settings {
                 Some(("agents", value)) => settings.agents = value.trim() == "on",
                 Some(("drive", value)) => settings.drive_allowed = value.trim() == "allowed",
                 Some(("hands_free", value)) => settings.hands_free = value.trim() == "on",
-                Some(("mode", value)) => {
-                    let value = value.trim();
-                    settings.mode = (!value.is_empty()).then(|| value.to_string());
-                }
+                Some(("mode", value)) => settings.mode = non_empty(value),
+                Some(("app", value)) => settings.app = non_empty(value),
                 _ => {}
             }
         }
@@ -64,6 +64,9 @@ impl Settings {
         if let Some(mode) = &self.mode {
             text.push_str(&format!("mode={mode}\n"));
         }
+        if let Some(app) = &self.app {
+            text.push_str(&format!("app={app}\n"));
+        }
         text
     }
 
@@ -80,6 +83,11 @@ impl Settings {
         }
         fs::write(path, self.to_text())
     }
+}
+
+fn non_empty(value: &str) -> Option<String> {
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_string())
 }
 
 /// `%LOCALAPPDATA%\glide\settings.txt`.
@@ -141,6 +149,7 @@ mod tests {
             drive_allowed: true,
             hands_free: true,
             mode: Some("drive".into()),
+            app: Some("notepad".into()),
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);
