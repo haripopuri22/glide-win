@@ -38,19 +38,23 @@ impl RecentTasks {
     /// recent is left.
     pub fn as_memory(&mut self, now: Instant) -> String {
         self.forget_old(now);
-        let mut memory = String::new();
+        const HEADING: &str = "Recent tasks:\n";
+        // Newest first, so those are kept when not all fit; listed oldest first.
+        let mut lines = Vec::new();
+        let mut room = MEMORY_CHARS - HEADING.len();
         for (_, request, outcome) in self.tasks.iter().rev() {
             let line = format!("- The user asked: {request}. It ended: {outcome}\n");
-            if memory.len() + line.len() > MEMORY_CHARS - "Recent tasks:\n".len() {
-                break;
+            let length = line.chars().count();
+            if length <= room {
+                room -= length;
+                lines.push(line);
             }
-            memory.insert_str(0, &line);
         }
-        if memory.is_empty() {
-            return memory;
+        if lines.is_empty() {
+            return String::new();
         }
-        memory.insert_str(0, "Recent tasks:\n");
-        memory
+        lines.reverse();
+        HEADING.to_string() + &lines.concat()
     }
 
     fn forget_old(&mut self, now: Instant) {
@@ -78,7 +82,8 @@ pub struct Finished {
 #[derive(Debug, Default)]
 pub struct Watching {
     request: Option<String>,
-    outcome: Option<String>,
+    done: Option<String>,
+    answer: Option<String>,
     last: Option<String>,
 }
 
@@ -100,10 +105,10 @@ impl Watching {
         if let Some(heard) = line.strip_prefix("heard: ") {
             self.request.get_or_insert_with(|| heard.to_string());
         } else if let Some(done) = line.strip_prefix("done: ") {
-            self.outcome = Some(format!("done: {done}"));
+            self.done = Some(done.to_string());
         } else if let Some(answer) = line.strip_prefix("say: ") {
             // Guide's answer, or what the brain told the user.
-            self.outcome = Some(format!("answered: {answer}"));
+            self.answer = Some(answer.to_string());
         } else if !line.trim().is_empty() {
             self.last = Some(line.to_string());
         }
@@ -112,13 +117,14 @@ impl Watching {
     /// The task as it ended; None when nothing was asked (speech that was
     /// not heard).
     pub fn finished(self, succeeded: bool) -> Option<Finished> {
-        let outcome = self
-            .outcome
-            .unwrap_or_else(|| match (succeeded, self.last) {
-                (true, _) => "done".into(),
-                (false, Some(last)) => format!("stopped: {last}"),
-                (false, None) => "stopped".into(),
-            });
+        let outcome = match (succeeded, self.done, self.answer, self.last) {
+            (true, Some(done), _, _) => format!("done: {done}"),
+            (true, None, Some(answer), _) => format!("answered: {answer}"),
+            (true, None, None, _) => "done".into(),
+            // Whatever it said before, a task that failed did not finish.
+            (false, _, _, Some(last)) => format!("stopped: {last}"),
+            (false, _, _, None) => "stopped".into(),
+        };
         Some(Finished {
             request: self.request?,
             outcome,
@@ -209,6 +215,37 @@ mod tests {
             watching.finished(true),
             Some(finished("who wrote last?", "answered: Kailee Himes."))
         );
+    }
+
+    #[test]
+    fn done_wins_over_an_answer_and_a_failure_is_a_stop() {
+        let mut watching = Watching::typed("open mail");
+        watching.line("done: Mail is open");
+        watching.line("say: Which account?");
+        assert_eq!(
+            watching.finished(true),
+            Some(finished("open mail", "done: Mail is open"))
+        );
+        let mut watching = Watching::typed("open mail");
+        watching.line("say: Which account?");
+        watching.line("task stopped");
+        assert_eq!(
+            watching.finished(false),
+            Some(finished("open mail", "stopped: task stopped"))
+        );
+    }
+
+    #[test]
+    fn a_long_newest_task_does_not_hide_the_ones_that_fit() {
+        let now = Instant::now();
+        let mut recent = RecentTasks::default();
+        recent.remember(finished("open mail", "done"), now);
+        // 280 four-byte characters a part: about 2,200 bytes, 560 characters.
+        let wide = "\u{1F600}".repeat(400);
+        recent.remember(finished(&wide, &wide), now);
+        let memory = recent.as_memory(now);
+        assert!(memory.contains("open mail"), "{memory}");
+        assert!(memory.chars().count() <= MEMORY_CHARS);
     }
 
     #[test]

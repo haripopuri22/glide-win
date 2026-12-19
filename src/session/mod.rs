@@ -20,4 +20,4 @@ pub mod single_line_fields;
 pub mod task;
 pub mod threaded;
 
-pub use task::{Ask, MEMORY_ENV};
+pub use task::{Ask, MEMORY_ON_STDIN};

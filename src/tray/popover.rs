@@ -579,14 +579,18 @@ fn start_task(
 ) -> Result<TaskProcess, String> {
     let sender = Mutex::new(sender);
     let window_id = window.0 as isize;
-    let mut environment: Vec<(&str, &str)> = super::owner_environment();
-    if !memory.is_empty() {
-        environment.push((crate::session::MEMORY_ENV, memory));
+    // On its standard input, not in its environment: every app the task
+    // opens would inherit that.
+    let mut environment = super::owner_environment();
+    let input = (!memory.is_empty()).then_some(memory);
+    if input.is_some() {
+        environment.push((crate::session::MEMORY_ON_STDIN, "1"));
     }
     TaskProcess::start(
         &super::glide_exe(),
         &request.arguments(),
         &environment,
+        input,
         move |event| {
             if let Ok(sender) = sender.lock() {
                 let _ = sender.send(event);

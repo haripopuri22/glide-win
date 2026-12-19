@@ -77,14 +77,24 @@ pub fn send_speech(
         ev::INPUT_AUDIO_END,
         Some(session),
         now,
-        FIRST_EVENT_ID,
+        FIRST_EVENT_ID + 1,
         &no_data,
     ))
 }
 
-/// The user's recent tasks, from the tray, for the brain to know what a
-/// follow-up refers to (Freefall's `memory.set`).
-pub const MEMORY_ENV: &str = "GLIDE_MEMORY";
+/// The memory the tray wrote to standard input, if it said it did.
+fn memory_from_tray() -> Option<String> {
+    std::env::var_os(MEMORY_ON_STDIN)?;
+    let mut memory = String::new();
+    std::io::Read::read_to_string(&mut std::io::stdin(), &mut memory).ok()?;
+    (!memory.trim().is_empty()).then_some(memory)
+}
+
+/// Set by the tray when it writes the user's recent tasks to this
+/// process's standard input, for the brain to know what a follow-up
+/// refers to (Freefall's `memory.set`). The memory itself is never in the
+/// environment, which every app a task opens would inherit.
+pub const MEMORY_ON_STDIN: &str = "GLIDE_MEMORY_ON_STDIN";
 /// The longest memory the brain accepts (Freefall's MAX_MEMORY_CHARS).
 const MEMORY_CHARS: usize = 2000;
 
@@ -102,7 +112,7 @@ pub fn send_memory(
         "memory.set",
         Some(session),
         now,
-        FIRST_EVENT_ID + 1,
+        FIRST_EVENT_ID,
         &data,
     ))
 }
@@ -126,10 +136,7 @@ pub fn run_task<T: Transport>(
     budget: Duration,
     mut output: impl FnMut(String),
 ) -> Result<(), String> {
-    if let Some(memory) = std::env::var(MEMORY_ENV)
-        .ok()
-        .filter(|m| !m.trim().is_empty())
-    {
+    if let Some(memory) = memory_from_tray() {
         send_memory(connection, session, client.now(), &memory)?;
     }
     match ask {

@@ -1,7 +1,7 @@
 //! A task running as a `glide` child process, its output streamed line by
 //! line. The child has its own Esc-twice hooks, and stopping it is a kill.
 
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -21,22 +21,32 @@ pub struct TaskProcess {
 
 impl TaskProcess {
     /// Start `program` and send every line it prints, then how it ended, to
-    /// `events`, from other threads.
+    /// `events`, from other threads. `input`, if any, is written to its
+    /// standard input, which is then closed.
     pub fn start(
         program: &Path,
         arguments: &[String],
         environment: &[(&str, &str)],
+        input: Option<&str>,
         events: impl Fn(TaskEvent) + Send + Sync + 'static,
     ) -> io::Result<Self> {
         let mut command = Command::new(program);
         command
             .args(arguments)
             .envs(environment.iter().copied())
-            .stdin(Stdio::null())
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         without_console_window(&mut command);
         let mut child = command.spawn()?;
+        if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
+            // Small (a few KiB): the pipe takes it whole; dropping closes it.
+            stdin.write_all(text.as_bytes())?;
+        }
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let child = Arc::new(Mutex::new(child));
@@ -127,7 +137,7 @@ mod tests {
         let (sender, receiver) = channel();
         let sender = Mutex::new(sender);
         let arguments: Vec<String> = arguments.iter().map(|a| a.to_string()).collect();
-        let task = TaskProcess::start(Path::new(program), &arguments, &[], move |event| {
+        let task = TaskProcess::start(Path::new(program), &arguments, &[], None, move |event| {
             let _ = sender.lock().unwrap().send(event);
         })
         .unwrap();
