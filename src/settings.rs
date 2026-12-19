@@ -72,8 +72,8 @@ impl Settings {
 
     /// A missing or unreadable file means nothing was chosen yet.
     pub fn load(path: &Path) -> Self {
-        fs::read_to_string(path)
-            .map(|text| Self::parse(&text))
+        fs::read(path)
+            .map(|bytes| Self::parse(&String::from_utf8_lossy(&bytes)))
             .unwrap_or_default()
     }
 
@@ -85,15 +85,22 @@ impl Settings {
         }
         let new = path.with_extension("txt.new");
         fs::write(&new, self.to_text())?;
-        fs::rename(&new, path)
+        if fs::rename(&new, path).is_err() {
+            // Held open by another program (an indexer, an editor): write
+            // it in place instead.
+            let _ = fs::remove_file(&new);
+            fs::write(path, self.to_text())?;
+        }
+        Ok(())
     }
 
     /// Change what is saved, and save it. A file that is there but cannot
     /// be read now is left as it is: saving over it would lose every other
     /// choice in it.
     pub fn update(path: &Path, change: impl FnOnce(&mut Self)) -> io::Result<()> {
-        let mut settings = match fs::read_to_string(path) {
-            Ok(text) => Self::parse(&text),
+        // Not UTF-8 (saved by an editor in another encoding) still reads.
+        let mut settings = match fs::read(path) {
+            Ok(bytes) => Self::parse(&String::from_utf8_lossy(&bytes)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Self::default(),
             Err(e) => return Err(e),
         };
@@ -159,6 +166,10 @@ mod tests {
         assert!(saved.agents);
         assert_eq!(saved.mode.as_deref(), Some("guide"));
         assert!(!folder.join("settings.txt.new").exists());
+        // Another encoding's bytes keep the rest of the file readable.
+        fs::write(&path, b"agents=on\napp=Bloc-notes \xe9\n").unwrap();
+        Settings::update(&path, |s| s.hands_free = true).unwrap();
+        assert!(Settings::load(&path).agents);
         // A folder where the file should be: there, but not readable.
         let unreadable = folder.join("unreadable.txt");
         fs::create_dir_all(&unreadable).unwrap();
