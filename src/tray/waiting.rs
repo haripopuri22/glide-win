@@ -32,11 +32,16 @@ impl<T> Default for Waiting<T> {
 
 impl<T> Waiting<T> {
     pub fn add(&mut self, request: T) -> Queued<T> {
-        if self.requests.len() >= MOST_WAITING {
+        if self.is_full() {
             return Queued::Full(request);
         }
         self.requests.push_back(request);
         Queued::Waiting(self.requests.len() - 1)
+    }
+
+    /// No other request can wait.
+    pub fn is_full(&self) -> bool {
+        self.requests.len() >= MOST_WAITING
     }
 
     pub fn is_empty(&self) -> bool {

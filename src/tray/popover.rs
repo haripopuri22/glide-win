@@ -52,6 +52,7 @@ const NEXT_TIMER: usize = 1;
 /// How soon it does, and how often it looks again while keys are down.
 const NEXT_AFTER_MS: u32 = 300;
 const ANSWER_DRIVE_FIRST: &str = "(not kept: answer the Drive question first, then say it again)";
+const LINE_FULL: &str = "(3 requests are already waiting: say this one once they have run)";
 const WAITING: &str = "Spoken requests are waiting their turn: press Stop to clear them.";
 /// How long the next request waits for the talk keys to come up.
 const LONGEST_KEY_WAIT: Duration = Duration::from_secs(30);
@@ -153,6 +154,11 @@ pub fn show_listening(brain: &BrainStatus, line: &str) -> bool {
         show_output(ANSWER_DRIVE_FIRST);
         return false;
     }
+    // Nothing more can wait: do not record what would be thrown away.
+    if with_popover(|p| p.waiting.is_full()).unwrap_or(false) {
+        show_output(LINE_FULL);
+        return false;
+    }
     match with_popover(|p| p.busy()) {
         None => false,
         // What is said now waits its turn: the output in view stays.
@@ -236,7 +242,7 @@ fn wait_for_turn(said: Said) {
         )),
         Some(Queued::Full(said)) => {
             let _ = std::fs::remove_file(said.wav);
-            show_output("(3 requests are already waiting: this one was dropped)");
+            show_output(LINE_FULL);
         }
         None => {}
     }
