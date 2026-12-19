@@ -44,64 +44,71 @@ pub const LEAST_CONFIDENCE: f32 = 0.5;
 pub const LEAST_REQUEST_CONFIDENCE: f32 = 0.2;
 /// How long "Hey glide" said alone waits for the request.
 pub const FOLLOW_UP: Duration = Duration::from_secs(8);
-/// Decoys that are only a greeting: said alone, no request.
-const GREETINGS: [&str; 2] = ["hey", "okay"];
+/// Greetings with no request in them, dictated while a request is awaited:
+/// the wake phrase again, or a bare "hey" or "okay".
+const GREETINGS: [&str; 3] = ["hey glide", "hey", "okay"];
 /// What the engine writes for the speech a wildcard matched.
-const WILDCARD_TEXT: &str = "...";
+const WILDCARD_MARKS: [&str; 2] = ["...", "\u{2026}"];
 
 /// One utterance as the engine heard it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Heard {
-    /// The grammar phrase it matched, lower case: a wake phrase, a decoy,
-    /// or empty for speech that matched none (heard while waiting only).
-    pub phrase: String,
-    /// Whether speech followed the phrase in the same utterance.
+    /// What it heard, lower case, without the wildcard's mark: from the
+    /// wake grammar a wake phrase or a decoy; from dictation, the words.
+    pub words: String,
+    /// The wake grammar matched it (dictation did not).
+    pub from_wake_grammar: bool,
+    /// The wake grammar's wildcard matched more speech after the phrase.
     pub more: bool,
     /// The engine's confidence, 0.0 to 1.0.
     pub confidence: f32,
 }
 
 impl Heard {
-    /// The engine's text for an utterance: from the wake grammar, a phrase
-    /// with "..." after it when a wildcard matched more speech; from
-    /// dictation, words that are no phrase of the grammar.
+    /// The engine's text for an utterance, from the wake grammar or from
+    /// dictation.
     pub fn from_engine(text: &str, from_wake_grammar: bool, confidence: f32) -> Self {
-        if !from_wake_grammar {
-            return Self {
-                phrase: String::new(),
-                more: true,
-                confidence,
-            };
-        }
         let text = text.trim().to_lowercase();
-        let (phrase, more) = match text.strip_suffix(WILDCARD_TEXT) {
-            Some(phrase) => (phrase.trim().to_string(), true),
-            None => (text, false),
-        };
+        let wildcard = WILDCARD_MARKS
+            .iter()
+            .find_map(|mark| text.strip_suffix(mark))
+            .filter(|_| from_wake_grammar);
         Self {
-            phrase,
-            more,
+            words: wildcard.unwrap_or(&text).trim().to_string(),
+            from_wake_grammar,
+            more: wildcard.is_some(),
             confidence,
         }
     }
 
-    /// The wake phrase again (at any confidence) or a bare "hey" or
-    /// "okay": nothing to do, even while a request is awaited.
-    fn is_greeting(&self) -> bool {
-        let phrase = self.phrase.trim();
-        !self.more
-            && WAKE_PHRASES
-                .iter()
-                .chain(GREETINGS.iter())
-                .any(|greeting| phrase.eq_ignore_ascii_case(greeting))
+    fn is_wake(&self) -> bool {
+        self.from_wake_grammar
+            && self.confidence >= LEAST_CONFIDENCE
+            && WAKE_PHRASES.contains(&self.words.as_str())
     }
 
-    fn is_wake(&self) -> bool {
-        self.confidence >= LEAST_CONFIDENCE
-            && WAKE_PHRASES
-                .iter()
-                .any(|wake| self.phrase.trim().eq_ignore_ascii_case(wake))
+    /// Dictated speech that can be the request awaited after a lone wake
+    /// phrase: not a grammar match (a decoy said nearby, "Hey Clyde ..."),
+    /// not a greeting, not noise.
+    fn is_request(&self) -> bool {
+        !self.from_wake_grammar
+            && self.confidence >= LEAST_REQUEST_CONFIDENCE
+            && !GREETINGS.contains(&letters_only(&self.words).as_str())
     }
+}
+
+/// Words with their punctuation dropped: "Hey, glide." is "hey glide".
+fn letters_only(words: &str) -> String {
+    words
+        .split_whitespace()
+        .map(|word| {
+            word.chars()
+                .filter(|c| c.is_alphanumeric())
+                .collect::<String>()
+        })
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,20 +128,21 @@ pub struct Wake {
 }
 
 impl Wake {
-    /// What to do with an utterance heard at `now`.
+    /// What to do with an utterance heard at `now`. A known limit: a breath
+    /// or a sound right after "Hey glide" can count as more speech, and
+    /// the utterance is sent with no request in it; the brain then asks.
     pub fn heard(&mut self, heard: &Heard, now: Instant) -> Next {
         if heard.is_wake() {
             return self.woke(heard.more, now);
         }
+        if self.is_awaiting(now) && heard.is_request() {
+            self.awaiting_until = None;
+            return Next::Send;
+        }
         if !self.is_awaiting(now) {
             self.awaiting_until = None;
-            return Next::Ignore;
         }
-        if heard.is_greeting() || heard.confidence < LEAST_REQUEST_CONFIDENCE {
-            return Next::Ignore;
-        }
-        self.awaiting_until = None;
-        Next::Send
+        Next::Ignore
     }
 
     /// Whether the request after a lone wake phrase may still come.
@@ -185,103 +193,129 @@ pub fn resample(pcm: &[u8], from_rate: u32, to_rate: u32) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    fn heard(phrase: &str, more: bool, confidence: f32) -> Heard {
+    fn wake(words: &str, more: bool, confidence: f32) -> Heard {
         Heard {
-            phrase: phrase.into(),
+            words: words.into(),
+            from_wake_grammar: true,
             more,
             confidence,
         }
     }
 
+    fn dictated(words: &str, confidence: f32) -> Heard {
+        Heard::from_engine(words, false, confidence)
+    }
+
     #[test]
     fn the_wake_phrase_with_a_request_is_sent() {
-        let mut wake = Wake::default();
+        let mut wake_logic = Wake::default();
         let now = Instant::now();
-        assert_eq!(wake.heard(&heard("hey glide", true, 0.95), now), Next::Send);
-        assert_eq!(wake.heard(&heard("hey glide", true, 0.63), now), Next::Send);
+        for confidence in [0.95, 0.63] {
+            let heard = wake("hey glide", true, confidence);
+            assert_eq!(wake_logic.heard(&heard, now), Next::Send);
+        }
     }
 
     #[test]
     fn decoys_low_confidence_and_other_speech_are_ignored() {
-        let mut wake = Wake::default();
+        let mut wake_logic = Wake::default();
         let now = Instant::now();
-        for phrase in DECOYS.iter().chain(&[""]) {
+        for phrase in DECOYS {
             assert_eq!(
-                wake.heard(&heard(phrase, true, 0.99), now),
+                wake_logic.heard(&wake(phrase, true, 0.99), now),
                 Next::Ignore,
                 "{phrase}"
             );
         }
         assert_eq!(
-            wake.heard(&heard("hey glide", true, 0.4), now),
+            wake_logic.heard(&wake("hey glide", true, 0.4), now),
+            Next::Ignore
+        );
+        assert_eq!(
+            wake_logic.heard(&dictated("hey glide open notepad", 0.9), now),
             Next::Ignore
         );
     }
 
     #[test]
-    fn a_lone_wake_phrase_sends_the_next_utterance() {
-        let mut wake = Wake::default();
+    fn a_lone_wake_phrase_sends_the_next_dictated_utterance() {
+        let mut wake_logic = Wake::default();
         let now = Instant::now();
         assert_eq!(
-            wake.heard(&heard("hey glide", false, 0.9), now),
+            wake_logic.heard(&wake("hey glide", false, 0.9), now),
             Next::AwaitRequest
         );
         let later = now + FOLLOW_UP / 2;
-        assert!(wake.is_awaiting(later));
-        let request = heard("", true, 0.3);
-        assert_eq!(wake.heard(&request, later), Next::Send);
-        assert!(!wake.is_awaiting(later));
-        assert_eq!(wake.heard(&request, later), Next::Ignore);
+        assert!(wake_logic.is_awaiting(later));
+        let request = dictated("Open Notepad.", 0.3);
+        assert_eq!(wake_logic.heard(&request, later), Next::Send);
+        assert!(!wake_logic.is_awaiting(later));
+        assert_eq!(wake_logic.heard(&request, later), Next::Ignore);
     }
 
     #[test]
-    fn while_waiting_noise_is_skipped_and_a_lone_wake_phrase_starts_over() {
-        let mut wake = Wake::default();
+    fn while_waiting_noise_greetings_and_decoys_are_skipped() {
+        let mut wake_logic = Wake::default();
         let now = Instant::now();
-        wake.heard(&heard("hey glide", false, 0.9), now);
-        assert_eq!(wake.heard(&heard("", true, 0.1), now), Next::Ignore);
-        for greeting in ["hey", "okay"] {
-            assert_eq!(wake.heard(&heard(greeting, false, 0.9), now), Next::Ignore);
+        wake_logic.heard(&wake("hey glide", false, 0.9), now);
+        let skipped = [
+            dictated("open notepad", 0.1),
+            dictated("Hey, glide.", 0.8),
+            dictated("Okay!", 0.8),
+            wake("hey guys", false, 0.9),
+            wake("hey clyde", true, 0.9),
+            wake("hey glide", false, 0.4),
+        ];
+        for heard in &skipped {
+            assert_eq!(wake_logic.heard(heard, now), Next::Ignore, "{heard:?}");
+            assert!(wake_logic.is_awaiting(now), "{heard:?}");
         }
-        assert_eq!(
-            wake.heard(&heard("hey glide", false, 0.4), now),
-            Next::Ignore
-        );
-        assert!(wake.is_awaiting(now));
+    }
+
+    #[test]
+    fn a_wake_phrase_while_waiting_starts_over_or_brings_the_request() {
+        let mut wake_logic = Wake::default();
+        let now = Instant::now();
+        wake_logic.heard(&wake("hey glide", false, 0.9), now);
         let later = now + FOLLOW_UP / 2;
         assert_eq!(
-            wake.heard(&heard("hey glide", false, 0.9), later),
+            wake_logic.heard(&wake("hey glide", false, 0.9), later),
             Next::AwaitRequest
         );
-        assert!(wake.is_awaiting(now + FOLLOW_UP));
+        assert!(wake_logic.is_awaiting(now + FOLLOW_UP));
         assert_eq!(
-            wake.heard(&heard("hey glide", true, 0.9), later),
+            wake_logic.heard(&wake("hey glide", true, 0.9), later),
             Next::Send
         );
-        assert!(!wake.is_awaiting(later));
+        assert!(!wake_logic.is_awaiting(later));
     }
 
     #[test]
     fn the_wait_for_a_request_runs_out() {
-        let mut wake = Wake::default();
+        let mut wake_logic = Wake::default();
         let now = Instant::now();
-        wake.heard(&heard("hey glide", false, 0.9), now);
-        assert!(!wake.is_awaiting(now + FOLLOW_UP));
+        wake_logic.heard(&wake("hey glide", false, 0.9), now);
+        assert!(!wake_logic.is_awaiting(now + FOLLOW_UP));
         assert_eq!(
-            wake.heard(&heard("", true, 0.9), now + FOLLOW_UP),
+            wake_logic.heard(&dictated("open notepad", 0.9), now + FOLLOW_UP),
             Next::Ignore
         );
     }
 
     #[test]
-    fn engine_text_is_read_whatever_its_case_and_spacing() {
-        let heard = Heard::from_engine(" Hey Glide ... ", true, 0.9);
-        assert_eq!((heard.phrase.as_str(), heard.more), ("hey glide", true));
-        assert!(heard.is_wake());
+    fn engine_text_is_read_whatever_its_case_spacing_and_wildcard_mark() {
+        for text in [" Hey Glide ... ", "hey glide \u{2026}"] {
+            let heard = Heard::from_engine(text, true, 0.9);
+            assert_eq!(
+                (heard.words.as_str(), heard.more),
+                ("hey glide", true),
+                "{text}"
+            );
+            assert!(heard.is_wake());
+        }
         assert!(!Heard::from_engine("hey glide", true, 0.9).more);
-        let dictated = Heard::from_engine("hey glide", false, 0.9);
-        assert_eq!((dictated.phrase.as_str(), dictated.more), ("", true));
-        assert!(!dictated.is_wake());
+        let dictated = Heard::from_engine("Hey glide ...", false, 0.9);
+        assert!(!dictated.more && !dictated.is_wake());
     }
 
     #[test]
