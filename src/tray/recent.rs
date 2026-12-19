@@ -98,6 +98,11 @@ impl Watching {
         }
     }
 
+    /// Whether the task is a dry run.
+    pub fn is_rehearsed(&self) -> bool {
+        self.rehearsed
+    }
+
     /// A spoken task: the request is what the brain heard.
     pub fn spoken() -> Self {
         Self::default()
@@ -112,12 +117,12 @@ impl Watching {
     }
 
     pub fn line(&mut self, line: &str) {
-        let line = without_time(line);
+        let line = super::task::without_time(line);
         if let Some(heard) = line.strip_prefix("heard: ") {
             self.request.get_or_insert_with(|| heard.to_string());
         } else if let Some(done) = line.strip_prefix("done: ") {
             self.done = Some(done.to_string());
-        } else if let Some(answer) = line.strip_prefix("say: ") {
+        } else if let Some(answer) = super::task::reply_in(line) {
             // Guide's answer, or what the brain told the user.
             self.answer = Some(answer.to_string());
         } else if !line.trim().is_empty() {
@@ -148,13 +153,6 @@ impl Watching {
     }
 }
 
-/// The line without the `[t=ms] ` that GLIDE_TIMES puts in front.
-fn without_time(line: &str) -> &str {
-    line.strip_prefix("[t=")
-        .and_then(|rest| rest.split_once("] "))
-        .map_or(line, |(_, line)| line)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,14 +171,14 @@ mod tests {
         assert_eq!(recent.as_memory(now), "");
         recent.remember(finished("open mail", "done: Mail is open"), now);
         recent.remember(
-            finished("check Kylie's last message", "done: it says hi"),
+            finished("check Alex's last message", "done: it says hi"),
             now,
         );
         assert_eq!(
             recent.as_memory(now),
             "Recent tasks:\n\
              - The user asked: open mail. It ended: done: Mail is open\n\
-             - The user asked: check Kylie's last message. It ended: done: it says hi\n"
+             - The user asked: check Alex's last message. It ended: done: it says hi\n"
         );
     }
 
@@ -233,10 +231,10 @@ mod tests {
     #[test]
     fn an_answer_is_how_a_question_ended() {
         let mut watching = Watching::typed("who wrote last?");
-        watching.line("say: Kailee Himes.");
+        watching.line("say: Alex.");
         assert_eq!(
             watching.finished(true),
-            Some(finished("who wrote last?", "answered: Kailee Himes."))
+            Some(finished("who wrote last?", "answered: Alex."))
         );
     }
 

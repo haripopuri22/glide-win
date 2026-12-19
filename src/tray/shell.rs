@@ -45,6 +45,7 @@ use crate::brain::BrainProcess;
 use crate::model::{BrainModels, FreefallConfig, MODELS, Model, has_key_in_environment};
 use crate::run_brain;
 use crate::settings::{Settings, settings_file};
+use crate::voice::speaker;
 
 /// The icon reports mouse events with this message.
 const WM_TRAY: u32 = WM_APP + 1;
@@ -59,9 +60,12 @@ const MENU_QUIT: usize = 3;
 const MENU_AGENTS: usize = 4;
 const MENU_OPEN_AGENTS_LOG: usize = 5;
 const MENU_HANDS_FREE: usize = 6;
+const MENU_REPLIES: usize = 7;
 /// Hands-free hears an utterance only after the silence that ends it: what
 /// was said in a push to talk arrives just after the keys come up.
 const AFTER_PUSH_TO_TALK: Duration = Duration::from_secs(2);
+/// Likewise, what the microphone heard while glide spoke a reply.
+const AFTER_SPEAKING: Duration = Duration::from_secs(2);
 /// What hands-free listening says when "Hey glide" was heard alone.
 const WOKE_LINE: &str = "listening... say what to do";
 /// The Model submenu's items are this plus their place in `MODELS`.
@@ -88,6 +92,8 @@ struct Tray {
     agents_note: Option<String>,
     /// Whether to listen for "Hey glide" (saved in settings).
     hands_free_on: bool,
+    /// glide's replies are said aloud.
+    replies_on: bool,
     /// Listening for it, once the brain is ready.
     hands_free: Option<Listening>,
 }
@@ -159,6 +165,8 @@ fn open() -> Result<(), String> {
         Ok(()) => format!("Hold {KEYS} to talk"),
         Err(why) => why,
     };
+    let settings = Settings::load(&settings_file());
+    speaker::set_on(!settings.silent_replies);
     TRAY.with_borrow_mut(|tray| {
         *tray = Some(Tray {
             window,
@@ -169,10 +177,11 @@ fn open() -> Result<(), String> {
             brain_result,
             taskbar_created,
             talk_line,
-            agents_on: Settings::load(&settings_file()).agents,
+            agents_on: settings.agents,
             agents: None,
             agents_note: None,
-            hands_free_on: Settings::load(&settings_file()).hands_free,
+            hands_free_on: settings.hands_free,
+            replies_on: !settings.silent_replies,
             hands_free: None,
         })
     });
@@ -432,6 +441,20 @@ fn stop_hands_free() {
     drop(stopped);
 }
 
+/// Say glide's replies aloud, or stop, and save the choice.
+fn toggle_replies() {
+    let Some(on) = with_tray(|tray| {
+        tray.replies_on = !tray.replies_on;
+        tray.replies_on
+    }) else {
+        return;
+    };
+    speaker::set_on(on);
+    if let Err(e) = Settings::update(&settings_file(), |s| s.silent_replies = !on) {
+        show_error(&format!("glide could not save this choice: {e}"));
+    }
+}
+
 fn save_hands_free(on: bool) {
     if let Err(e) = Settings::update(&settings_file(), |s| s.hands_free = on) {
         show_error(&format!("glide could not save this choice: {e}"));
@@ -449,9 +472,23 @@ fn hands_free_heard() {
         .unwrap_or_default();
     for heard in heard {
         let pushed = talk_key::held_within(AFTER_PUSH_TO_TALK);
-        if pushed && !matches!(heard, hands_free::Heard::Failed(_)) {
+        // "Hey glide" while glide speaks interrupts it; anything else heard
+        // then is most likely glide itself.
+        if matches!(heard, hands_free::Heard::Woke) && !pushed {
+            popover::quiet();
+        }
+        let echo = !pushed
+            && !matches!(heard, hands_free::Heard::Woke)
+            && speaker::spoke_within(AFTER_SPEAKING);
+        if (pushed || echo) && !matches!(heard, hands_free::Heard::Failed(_)) {
             if let hands_free::Heard::Request(wav) = heard {
                 let _ = std::fs::remove_file(wav);
+                // The user may have meant it: say so, to say it again.
+                if echo {
+                    popover::show_talk_ended(
+                        "(set aside: heard while glide spoke; say it again if it was you)",
+                    );
+                }
             }
             continue;
         }
@@ -552,6 +589,8 @@ fn remove_icon() {
 /// The talk keys went down. Pressed again while held (Space up and down
 /// between two checks), they end the first push to talk and start another.
 fn talk_pressed(window: HWND) {
+    // The recording must not catch glide's own voice.
+    popover::quiet();
     if talk_key::is_held() {
         talk_ended(talk_key::finish(window));
     }
@@ -610,26 +649,33 @@ fn is_taskbar_created(message: u32) -> bool {
 }
 
 fn show_menu(window: HWND) {
-    let Some((status_line, current, starting, talk_line, agents_on, agents_line, hands_free_on)) =
-        with_tray(|tray| {
-            let starting = tray.status == BrainStatus::Starting;
-            let agents_line = if tray.agents.is_some() {
-                Some("Agents can see your screen (dry-run first)".to_string())
-            } else if tray.agents_on && tray.agents_note.is_none() {
-                Some("Agents: waiting for your task or the brain".to_string())
-            } else {
-                tray.agents_note.clone()
-            };
+    let Some((
+        (status_line, current, starting, talk_line),
+        (agents_on, agents_line, hands_free_on, replies_on),
+    )) = with_tray(|tray| {
+        let starting = tray.status == BrainStatus::Starting;
+        let agents_line = if tray.agents.is_some() {
+            Some("Agents can see your screen (dry-run first)".to_string())
+        } else if tray.agents_on && tray.agents_note.is_none() {
+            Some("Agents: waiting for your task or the brain".to_string())
+        } else {
+            tray.agents_note.clone()
+        };
+        (
             (
                 tray.status.menu_line(),
                 tray.model,
                 starting,
                 tray.talk_line.clone(),
+            ),
+            (
                 tray.agents_on,
                 agents_line,
                 tray.hands_free_on,
-            )
-        })
+                tray.replies_on,
+            ),
+        )
+    })
     else {
         return;
     };
@@ -687,6 +733,17 @@ fn show_menu(window: HWND) {
             MENU_HANDS_FREE,
             w!("Listen for \"Hey glide\" (on this PC)"),
         );
+        let replies_flags = if replies_on {
+            MF_STRING | MF_CHECKED
+        } else {
+            MF_STRING
+        };
+        let _ = AppendMenuW(
+            menu,
+            replies_flags,
+            MENU_REPLIES,
+            w!("Say glide's replies aloud"),
+        );
         let agents_flags = if agents_on {
             MF_STRING | MF_CHECKED
         } else {
@@ -730,6 +787,7 @@ fn show_menu(window: HWND) {
         MENU_OPEN_LOG => open_file(run_brain::log_file()),
         MENU_AGENTS => toggle_agents(),
         MENU_HANDS_FREE => toggle_hands_free(),
+        MENU_REPLIES => toggle_replies(),
         MENU_OPEN_AGENTS_LOG => open_file(agents::log_file()),
         id if (MENU_FIRST_MODEL..MENU_FIRST_MODEL + MODELS.len()).contains(&id) => {
             switch_model(&MODELS[id - MENU_FIRST_MODEL]);

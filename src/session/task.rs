@@ -414,6 +414,8 @@ impl Printed {
             output(format!("{} ok={} {error}", result.cmd_id, result.ok));
         }
         for said in &client.said[self.said..] {
+            // One line: the tray reads a reply from a single "say:" line.
+            let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
             output(format!("say: {said}"));
         }
         if self.with_log {

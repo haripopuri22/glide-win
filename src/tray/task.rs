@@ -169,6 +169,19 @@ impl TaskRequest {
     }
 }
 
+/// The line without the `[t=ms] ` that GLIDE_TIMES puts in front.
+pub fn without_time(line: &str) -> &str {
+    line.strip_prefix("[t=")
+        .and_then(|rest| rest.split_once("] "))
+        .map_or(line, |(_, line)| line)
+}
+
+/// What the brain said to the user, in a task's output line: Guide's
+/// answer, or a word along the way.
+pub fn reply_in(line: &str) -> Option<&str> {
+    without_time(line).strip_prefix("say: ")
+}
+
 /// The last lines a task printed, as the output box shows them.
 pub struct OutputLog {
     lines: VecDeque<String>,

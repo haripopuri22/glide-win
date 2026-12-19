@@ -135,6 +135,15 @@ any smart speaker, glide cannot tell your voice from another's: with Drive
 picked, anyone in the room, or a video or call playing aloud, can start a task
 by saying "Hey glide". Turn listening off, or pick Dry run, when that matters.
 
+**Replies, aloud.** What the brain says to you (an answer in Guide, a word
+along the way) is said in Windows' own voice, on your PC, and shown in the
+popover. While glide speaks, and for two seconds after, hands-free sets aside
+what the microphone hears, which is most likely glide. A dry run's replies
+begin with "Dry run": nothing they say was done. **Stop**, **Esc** in the
+popover, "Hey glide", holding Ctrl+Space, or a new task quiets glide; the
+rest of that task's replies are then shown, not said. Turn it off with **Say glide's replies aloud** in the tray menu
+(saved as `replies=silent`).
+
 **Four modes.** Pick one in the popover.
 
 | Mode | What it does | Your pointer | When you press Esc twice |
