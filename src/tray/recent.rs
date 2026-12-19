@@ -81,6 +81,8 @@ pub struct Finished {
 /// Reads a running task's output for what was asked and how it ended.
 #[derive(Debug, Default)]
 pub struct Watching {
+    /// A dry run: nothing it "did" happened.
+    rehearsed: bool,
     request: Option<String>,
     done: Option<String>,
     answer: Option<String>,
@@ -101,7 +103,16 @@ impl Watching {
         Self::default()
     }
 
+    /// The task is a dry run: what it ends with is only planned.
+    pub fn rehearsed(self) -> Self {
+        Self {
+            rehearsed: true,
+            ..self
+        }
+    }
+
     pub fn line(&mut self, line: &str) {
+        let line = without_time(line);
         if let Some(heard) = line.strip_prefix("heard: ") {
             self.request.get_or_insert_with(|| heard.to_string());
         } else if let Some(done) = line.strip_prefix("done: ") {
@@ -125,11 +136,23 @@ impl Watching {
             (false, _, _, Some(last)) => format!("stopped: {last}"),
             (false, _, _, None) => "stopped".into(),
         };
+        let outcome = if self.rehearsed {
+            format!("(dry run: nothing was really done) {outcome}")
+        } else {
+            outcome
+        };
         Some(Finished {
             request: self.request?,
             outcome,
         })
     }
+}
+
+/// The line without the `[t=ms] ` that GLIDE_TIMES puts in front.
+fn without_time(line: &str) -> &str {
+    line.strip_prefix("[t=")
+        .and_then(|rest| rest.split_once("] "))
+        .map_or(line, |(_, line)| line)
 }
 
 #[cfg(test)]
@@ -246,6 +269,30 @@ mod tests {
         let memory = recent.as_memory(now);
         assert!(memory.contains("open mail"), "{memory}");
         assert!(memory.chars().count() <= MEMORY_CHARS);
+    }
+
+    #[test]
+    fn timed_lines_are_read_too() {
+        let mut watching = Watching::spoken();
+        watching.line("[t=812] heard: Open Notepad.");
+        watching.line("[t=2400] done: Opened Notepad");
+        assert_eq!(
+            watching.finished(true),
+            Some(finished("Open Notepad.", "done: Opened Notepad"))
+        );
+    }
+
+    #[test]
+    fn a_dry_run_is_remembered_as_one() {
+        let mut watching = Watching::typed("open notepad").rehearsed();
+        watching.line("done: Opened Notepad");
+        assert_eq!(
+            watching.finished(true),
+            Some(finished(
+                "open notepad",
+                "(dry run: nothing was really done) done: Opened Notepad"
+            ))
+        );
     }
 
     #[test]
