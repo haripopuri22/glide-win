@@ -153,6 +153,15 @@ pub fn finish(window: HWND) -> Option<Result<Talked, String>> {
     }))
 }
 
+/// Whether either talk key is down now, held for glide or not: Ctrl down
+/// would turn what a task types into shortcuts.
+pub fn any_key_down() -> bool {
+    // SAFETY: reads the keyboard state; no pointers.
+    unsafe {
+        GetAsyncKeyState(i32::from(VK_SPACE.0)) < 0 || GetAsyncKeyState(i32::from(VK_CONTROL.0)) < 0
+    }
+}
+
 fn keys_down() -> bool {
     // SAFETY: reads the keyboard state; the high bit means down now.
     unsafe {

@@ -561,7 +561,7 @@ fn talk_pressed(window: HWND) {
     // Ctrl held down would turn what Drive types into shortcuts.
     if popover::drive_task_running() {
         popover::show_talk_ended(&format!(
-            "(not while Drive types: release {KEYS}, and say \"Hey glide\" instead)"
+            "(not while a task types: release {KEYS}, and say \"Hey glide\" instead)"
         ));
         return;
     }

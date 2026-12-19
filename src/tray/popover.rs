@@ -73,7 +73,7 @@ struct Popover {
     recent: RecentTasks,
     /// Spoken requests said while a task ran, to run after it.
     waiting: Waiting<Said>,
-    /// The running task drives the mouse and keyboard.
+    /// The running task clicks and types (Drive, Background).
     driving: bool,
 }
 
@@ -196,8 +196,8 @@ struct Said {
     note: Option<&'static str>,
 }
 
-/// Whether the running task drives the mouse and keyboard: keys held
-/// meanwhile would change what it types.
+/// Whether the running task clicks and types: keys held meanwhile would
+/// change what it types.
 pub fn drive_task_running() -> bool {
     with_popover(|p| p.task.is_some() && p.driving).unwrap_or(false)
 }
@@ -223,6 +223,12 @@ fn run_waiting(succeeded: bool) {
         drop_waiting("this task did not finish");
         return;
     }
+    // Ctrl held while a Drive task types would turn its keys into
+    // shortcuts; and what is being said now would jump the line.
+    if super::talk_key::is_held() || super::talk_key::any_key_down() {
+        drop_waiting("the talk keys were held as this task ended");
+        return;
+    }
     let Some(Some((said, brain))) =
         with_popover(|p| p.waiting.take_next().map(|said| (said, p.brain.clone())))
     else {
@@ -241,7 +247,7 @@ fn drop_waiting(why: &str) {
     let dropped = take_waiting();
     if !dropped.is_empty() {
         show_output(&format!(
-            "({why}, so the {} request(s) said after it were dropped)",
+            "({why}, so the {} request(s) said after it were dropped: say them again)",
             dropped.len()
         ));
     }
@@ -604,7 +610,7 @@ fn start_request(
             keep_task_choice(mode, &app);
             with_popover(|p| {
                 p.task = Some(task);
-                p.driving = mode == TaskMode::Drive;
+                p.driving = matches!(mode, TaskMode::Drive | TaskMode::Background);
             });
             show_output(&echo);
             set_running(true);
