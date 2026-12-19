@@ -528,6 +528,11 @@ fn set_status(status: BrainStatus) {
     };
     notify_icon(window, NIM_MODIFY, &status);
     popover::set_brain(&status);
+    // A request heard while no brain is ready could not run: listening
+    // starts again when one is.
+    if !matches!(status, BrainStatus::Ready { .. }) {
+        stop_hands_free();
+    }
     if let BrainStatus::Failed { reason } = &status {
         show_error(&failure_message(reason, &run_brain::log_file()));
     }

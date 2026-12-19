@@ -129,7 +129,10 @@ on its own. Windows' own speech engine listens for the wake phrase, on your
 PC; only what you say after it is sent, as a held Ctrl+Space would send it.
 It needs Windows' English (United States) speech language
 (`start ms-settings:speech`); `glide doctor` says whether it is there. Drive
-still asks, in a box, before a step that closes, sends or deletes.
+still asks, in a box, before a step that closes, sends or deletes. As with
+any smart speaker, glide cannot tell your voice from another's: with Drive
+picked, anyone in the room, or a video or call playing aloud, can start a task
+by saying "Hey glide". Turn listening off, or pick Dry run, when that matters.
 
 **Four modes.** Pick one in the popover.
 
