@@ -158,10 +158,15 @@ pub fn show_talk_ended(line: &str) {
 /// While a task runs, a spoken request waits its turn instead.
 pub fn run_spoken(brain: &BrainStatus, wav: &Path, note: Option<&str>) {
     show_quietly(brain);
-    if with_popover(|p| p.task.is_some() || p.asking).unwrap_or(false) {
+    if with_popover(|p| p.task.is_some()).unwrap_or(false) {
         wait_for_turn(wav.to_path_buf());
         return;
     }
+    start_spoken(wav, note);
+}
+
+/// Start a task for a recording, deleted if none starts; false then.
+fn start_spoken(wav: &Path, note: Option<&str>) -> bool {
     let started = start_request(|url, mode, app| TaskRequest::spoken(url, wav, mode, app));
     if started {
         with_popover(|p| p.speech = Some(wav.to_path_buf()));
@@ -171,6 +176,7 @@ pub fn run_spoken(brain: &BrainStatus, wav: &Path, note: Option<&str>) {
     } else {
         let _ = std::fs::remove_file(wav);
     }
+    started
 }
 
 fn wait_for_turn(wav: PathBuf) {
@@ -190,27 +196,37 @@ fn wait_for_turn(wav: PathBuf) {
 /// The task ended: after a success the next waiting request runs; after
 /// a failure or a stop, those waiting likely depended on it, so they go.
 fn run_waiting(succeeded: bool) {
-    if succeeded {
-        let Some(Some((wav, brain))) =
-            with_popover(|p| p.waiting.take_next().map(|w| (w, p.brain.clone())))
-        else {
-            return;
-        };
-        show_output("(running the next request you said)");
-        run_spoken(&brain, &wav, None);
+    if !succeeded {
+        drop_waiting("this task did not finish");
         return;
     }
+    let Some(Some(wav)) = with_popover(|p| p.waiting.take_next()) else {
+        return;
+    };
+    show_output("(running the next request you said)");
+    if !start_spoken(&wav, None) {
+        drop_waiting("that request did not start");
+    }
+}
+
+/// Every waiting request goes, its recording deleted, saying `why`.
+fn drop_waiting(why: &str) {
+    let dropped = take_waiting();
+    if !dropped.is_empty() {
+        show_output(&format!(
+            "({why}, so the {} request(s) said after it were dropped)",
+            dropped.len()
+        ));
+    }
+}
+
+/// Every waiting request taken out, its recording deleted.
+fn take_waiting() -> Vec<PathBuf> {
     let dropped = with_popover(|p| p.waiting.drop_all()).unwrap_or_default();
-    if dropped.is_empty() {
-        return;
-    }
     for wav in &dropped {
         let _ = std::fs::remove_file(wav);
     }
-    show_output(&format!(
-        "(this task did not finish, so the {} request(s) said after it were dropped)",
-        dropped.len()
-    ));
+    dropped
 }
 
 /// The brain's state changed; the next task uses it.
@@ -230,6 +246,8 @@ pub fn handles_dialog_key(message: &MSG) -> bool {
 
 /// Stop any running task and forget the popover.
 pub fn close() {
+    // Recordings waiting their turn are deleted, not left behind.
+    take_waiting();
     // Dropping a running task stops it; its recording goes too.
     if let Some(Some(speech)) = POPOVER
         .with_borrow_mut(Option::take)
