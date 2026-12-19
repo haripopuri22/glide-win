@@ -72,7 +72,9 @@ struct Popover {
     /// Earlier tasks, for the next one's follow-ups.
     recent: RecentTasks,
     /// Spoken requests said while a task ran, to run after it.
-    waiting: Waiting<PathBuf>,
+    waiting: Waiting<Said>,
+    /// The running task drives the mouse and keyboard.
+    driving: bool,
 }
 
 thread_local! {
@@ -154,10 +156,13 @@ pub fn show_talk_ended(line: &str) {
 /// Run a push to talk with the mode and app chosen in the popover. The
 /// recording is deleted once its task ends, or now if it cannot start.
 /// While a task runs, a spoken request waits its turn instead.
-pub fn run_spoken(brain: &BrainStatus, wav: &Path, note: Option<&str>) {
+pub fn run_spoken(brain: &BrainStatus, wav: &Path, note: Option<&'static str>) {
     show_quietly(brain);
     if with_popover(|p| p.task.is_some()).unwrap_or(false) {
-        wait_for_turn(wav.to_path_buf());
+        wait_for_turn(Said {
+            wav: wav.to_path_buf(),
+            note,
+        });
         return;
     }
     // The Drive box may be answered No, and then no task ends to run it.
@@ -185,14 +190,26 @@ fn start_spoken(wav: &Path, note: Option<&str>, earlier: Earlier) -> bool {
     started
 }
 
-fn wait_for_turn(wav: PathBuf) {
-    match with_popover(|p| p.waiting.add(wav)) {
+/// A recording waiting its turn, and the note to show when it runs.
+struct Said {
+    wav: PathBuf,
+    note: Option<&'static str>,
+}
+
+/// Whether the running task drives the mouse and keyboard: keys held
+/// meanwhile would change what it types.
+pub fn drive_task_running() -> bool {
+    with_popover(|p| p.task.is_some() && p.driving).unwrap_or(false)
+}
+
+fn wait_for_turn(said: Said) {
+    match with_popover(|p| p.waiting.add(said)) {
         Some(Queued::Waiting(0)) => show_output("(heard: it runs when this task is done)"),
         Some(Queued::Waiting(before)) => show_output(&format!(
             "(heard: it runs when this task is done, after {before} more)"
         )),
-        Some(Queued::Full(wav)) => {
-            let _ = std::fs::remove_file(wav);
+        Some(Queued::Full(said)) => {
+            let _ = std::fs::remove_file(said.wav);
             show_output("(3 requests are already waiting: this one was dropped)");
         }
         None => {}
@@ -206,11 +223,15 @@ fn run_waiting(succeeded: bool) {
         drop_waiting("this task did not finish");
         return;
     }
-    let Some(Some(wav)) = with_popover(|p| p.waiting.take_next()) else {
+    let Some(Some((said, brain))) =
+        with_popover(|p| p.waiting.take_next().map(|said| (said, p.brain.clone())))
+    else {
         return;
     };
+    // In view: a Drive question it may ask is not missed.
+    show_quietly(&brain);
     show_output("(running the next request you said)");
-    if !start_spoken(&wav, None, Earlier::Keep) {
+    if !start_spoken(&said.wav, said.note, Earlier::Keep) {
         drop_waiting("that request did not start");
     }
 }
@@ -227,10 +248,10 @@ fn drop_waiting(why: &str) {
 }
 
 /// Every waiting request taken out, its recording deleted.
-fn take_waiting() -> Vec<PathBuf> {
+fn take_waiting() -> Vec<Said> {
     let dropped = with_popover(|p| p.waiting.drop_all()).unwrap_or_default();
-    for wav in &dropped {
-        let _ = std::fs::remove_file(wav);
+    for said in &dropped {
+        let _ = std::fs::remove_file(&said.wav);
     }
     dropped
 }
@@ -403,6 +424,7 @@ fn create(brain: BrainStatus) -> windows::core::Result<Popover> {
             watching: None,
             recent: RecentTasks::default(),
             waiting: Waiting::default(),
+            driving: false,
         })
     }
 }
@@ -580,7 +602,10 @@ fn start_request(
     match started {
         Ok((task, echo)) => {
             keep_task_choice(mode, &app);
-            with_popover(|p| p.task = Some(task));
+            with_popover(|p| {
+                p.task = Some(task);
+                p.driving = mode == TaskMode::Drive;
+            });
             show_output(&echo);
             set_running(true);
             // Full-screen Drive types into the window in front: never this one.
