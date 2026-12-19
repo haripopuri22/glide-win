@@ -87,13 +87,18 @@ impl Heard {
             && WAKE_PHRASES.contains(&self.words.as_str())
     }
 
-    /// Dictated speech that can be the request awaited after a lone wake
-    /// phrase: not a grammar match (a decoy said nearby, "Hey Clyde ..."),
-    /// not a greeting, not noise.
+    /// Speech that can be the request awaited after a lone wake phrase:
+    /// anything said then, as dictation hears it, but noise, a greeting or
+    /// a lone decoy. A grammar match with more speech ("Okay, open
+    /// Notepad") is speech too; so is someone nearby talking then, which
+    /// is why the wait is short.
     fn is_request(&self) -> bool {
-        !self.from_wake_grammar
-            && self.confidence >= LEAST_REQUEST_CONFIDENCE
-            && !GREETINGS.contains(&letters_only(&self.words).as_str())
+        let speech = if self.from_wake_grammar {
+            self.more
+        } else {
+            !GREETINGS.contains(&letters_only(&self.words).as_str())
+        };
+        speech && self.confidence >= LEAST_REQUEST_CONFIDENCE
     }
 }
 
@@ -254,7 +259,7 @@ mod tests {
     }
 
     #[test]
-    fn while_waiting_noise_greetings_and_decoys_are_skipped() {
+    fn while_waiting_noise_greetings_and_lone_decoys_are_skipped() {
         let mut wake_logic = Wake::default();
         let now = Instant::now();
         wake_logic.heard(&wake("hey glide", false, 0.9), now);
@@ -263,13 +268,21 @@ mod tests {
             dictated("Hey, glide.", 0.8),
             dictated("Okay!", 0.8),
             wake("hey guys", false, 0.9),
-            wake("hey clyde", true, 0.9),
+            wake("okay", true, 0.1),
             wake("hey glide", false, 0.4),
         ];
         for heard in &skipped {
             assert_eq!(wake_logic.heard(heard, now), Next::Ignore, "{heard:?}");
             assert!(wake_logic.is_awaiting(now), "{heard:?}");
         }
+    }
+
+    #[test]
+    fn while_waiting_a_decoy_with_more_speech_is_the_request() {
+        let mut wake_logic = Wake::default();
+        let now = Instant::now();
+        wake_logic.heard(&wake("hey glide", false, 0.9), now);
+        assert_eq!(wake_logic.heard(&wake("okay", true, 0.6), now), Next::Send);
     }
 
     #[test]
