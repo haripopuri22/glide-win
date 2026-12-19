@@ -3,6 +3,8 @@
 
 pub mod hold;
 #[cfg(windows)]
+pub mod listener;
+#[cfg(windows)]
 mod microphone;
 pub mod recording;
 pub mod wake;
