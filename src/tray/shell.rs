@@ -468,15 +468,8 @@ fn hands_free_heard() {
             hands_free::Heard::Unheard(why) => {
                 popover::show_talk_ended(&format!("(glide could not hear that request: {why})"));
             }
-            hands_free::Heard::Request(wav) => {
-                if popover::task_running() {
-                    // One task at a time: this shows that one is running.
-                    popover::show_listening(&status, WOKE_LINE);
-                    let _ = std::fs::remove_file(&wav);
-                } else {
-                    popover::run_spoken(&status, &wav, None);
-                }
-            }
+            // While a task runs, it waits its turn.
+            hands_free::Heard::Request(wav) => popover::run_spoken(&status, &wav, None),
             hands_free::Heard::Failed(why) => {
                 with_tray(|tray| tray.hands_free_on = false);
                 stop_hands_free();
@@ -565,7 +558,13 @@ fn talk_pressed(window: HWND) {
     let Some(status) = with_tray(|tray| tray.status.clone()) else {
         return;
     };
-    // One task at a time: do not record what would be thrown away.
+    // Ctrl held down would turn what Drive types into shortcuts.
+    if popover::drive_task_running() {
+        popover::show_talk_ended(&format!(
+            "(not while a task types: release {KEYS}, and say \"Hey glide\" instead)"
+        ));
+        return;
+    }
     if !popover::show_listening(&status, &format!("listening... release {KEYS} to send")) {
         return;
     }

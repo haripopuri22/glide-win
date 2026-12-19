@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{DEFAULT_GUI_FONT, GetStockObject};
@@ -19,12 +19,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE,
     CBS_DROPDOWNLIST, CreateWindowExW, DefWindowProcW, ES_AUTOHSCROLL, ES_AUTOVSCROLL,
     ES_MULTILINE, ES_READONLY, GetWindowTextLengthW, GetWindowTextW, HMENU, IDCANCEL, IDOK,
-    IsDialogMessageW, MSG, PostMessageW, RegisterClassW, SPI_GETWORKAREA, SW_HIDE, SW_SHOW,
-    SW_SHOWNOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW,
-    SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_SETFONT, WNDCLASSW, WS_BORDER,
-    WS_CAPTION, WS_CHILD, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
-    WS_VISIBLE, WS_VSCROLL,
+    IsDialogMessageW, KillTimer, MSG, PostMessageW, RegisterClassW, SPI_GETWORKAREA, SW_HIDE,
+    SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos, SetWindowTextW, ShowWindow,
+    SystemParametersInfoW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_SETFONT,
+    WM_TIMER, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -32,6 +32,7 @@ use super::recent::{RecentTasks, Watching};
 use super::status::BrainStatus;
 use super::task::{OutputLog, TaskMode, TaskRequest};
 use super::task_process::{TaskEvent, TaskProcess};
+use super::waiting::{Queued, Waiting};
 use crate::settings::{Settings, settings_file};
 
 /// A task process has printed or ended.
@@ -46,6 +47,15 @@ const WIDTH: i32 = 460;
 const HEIGHT: i32 = 350;
 const MARGIN: i32 = 12;
 const OUTPUT_LINES: usize = 500;
+/// The popover's timer that starts the next waiting request.
+const NEXT_TIMER: usize = 1;
+/// How soon it does, and how often it looks again while keys are down.
+const NEXT_AFTER_MS: u32 = 300;
+const ANSWER_DRIVE_FIRST: &str = "(not kept: answer the Drive question first, then say it again)";
+const LINE_FULL: &str = "(3 requests are already waiting: say this one once they have run)";
+const WAITING: &str = "Spoken requests are waiting their turn: press Stop to clear them.";
+/// How long the next request waits for the talk keys to come up.
+const LONGEST_KEY_WAIT: Duration = Duration::from_secs(30);
 const BUSY: &str = "A task is still running: stop it first.";
 
 struct Popover {
@@ -70,6 +80,22 @@ struct Popover {
     watching: Option<Watching>,
     /// Earlier tasks, for the next one's follow-ups.
     recent: RecentTasks,
+    /// Spoken requests said while a task ran, to run after it.
+    waiting: Waiting<Said>,
+    /// The running task clicks and types (Drive, Background).
+    driving: bool,
+    /// Since when the next request has waited for the talk keys.
+    keys_down_since: Option<Instant>,
+    /// Stop was pressed for the running task, even if it ended anyway.
+    stop_pressed: bool,
+}
+
+impl Popover {
+    /// A task runs, the Drive question is open, or requests wait their
+    /// turn: nothing else may start (no other task, no agents' session).
+    fn busy(&self) -> bool {
+        self.task.is_some() || self.asking || !self.waiting.is_empty()
+    }
 }
 
 thread_local! {
@@ -116,38 +142,75 @@ fn open(brain: &BrainStatus) -> Option<(HWND, HWND)> {
 }
 
 /// glide is listening (the talk keys are held, or "Hey glide" was heard):
-/// say so with `line`, without taking the focus. False when a task is
-/// still running, which the user is told instead.
+/// say so with `line`, without taking the focus. While a task runs, what
+/// is said waits its turn, and the task's output stays. False when the
+/// popover cannot be shown.
 pub fn show_listening(brain: &BrainStatus, line: &str) -> bool {
     if !show_quietly(brain) {
         return false;
     }
-    if with_popover(|p| p.task.is_some()).unwrap_or(true) {
-        show_output(BUSY);
+    // A request said now would be thrown away if the answer is No.
+    if with_popover(|p| p.asking && p.task.is_none() && p.waiting.is_empty()).unwrap_or(false) {
+        show_output(ANSWER_DRIVE_FIRST);
         return false;
     }
-    with_popover(|p| p.output.clear());
-    show_output(line);
-    true
+    // Nothing more can wait: do not record what would be thrown away.
+    if with_popover(|p| p.waiting.is_full()).unwrap_or(false) {
+        show_output(LINE_FULL);
+        return false;
+    }
+    match with_popover(|p| p.busy()) {
+        None => false,
+        // What is said now waits its turn: the output in view stays.
+        Some(true) => {
+            show_output(&format!("{line} (it runs when this task is done)"));
+            true
+        }
+        Some(false) => {
+            with_popover(|p| p.output.clear());
+            show_output(line);
+            true
+        }
+    }
 }
 
 /// Whether a typed or spoken task is running now.
 pub fn task_running() -> bool {
-    with_popover(|p| p.task.is_some()).unwrap_or(false)
+    with_popover(|p| p.busy()).unwrap_or(false)
 }
 
 /// A push to talk ended in nothing to send (a tap, a failed microphone).
 pub fn show_talk_ended(line: &str) {
-    if with_popover(|p| p.task.is_none()).unwrap_or(false) {
-        show_output(line);
-    }
+    show_output(line);
 }
 
 /// Run a push to talk with the mode and app chosen in the popover. The
 /// recording is deleted once its task ends, or now if it cannot start.
-pub fn run_spoken(brain: &BrainStatus, wav: &Path, note: Option<&str>) {
+/// While a task runs, a spoken request waits its turn instead.
+pub fn run_spoken(brain: &BrainStatus, wav: &Path, note: Option<&'static str>) {
     show_quietly(brain);
-    let started = start_request(|url, mode, app| TaskRequest::spoken(url, wav, mode, app));
+    // Behind a running task, or requests already waiting: in turn.
+    if with_popover(|p| p.task.is_some() || !p.waiting.is_empty()).unwrap_or(false) {
+        wait_for_turn(Said {
+            wav: wav.to_path_buf(),
+            note,
+        });
+        return;
+    }
+    // The Drive box may be answered No, and then no task ends to run it.
+    if with_popover(|p| p.asking).unwrap_or(false) {
+        let _ = std::fs::remove_file(wav);
+        show_output(ANSWER_DRIVE_FIRST);
+        return;
+    }
+    start_spoken(wav, note, Earlier::Clear);
+}
+
+/// Start a task for a recording, deleted if none starts; false then.
+fn start_spoken(wav: &Path, note: Option<&str>, earlier: Earlier) -> bool {
+    let started = start_request(earlier, |url, mode, app| {
+        TaskRequest::spoken(url, wav, mode, app)
+    });
     if started {
         with_popover(|p| p.speech = Some(wav.to_path_buf()));
         if let Some(note) = note {
@@ -156,6 +219,123 @@ pub fn run_spoken(brain: &BrainStatus, wav: &Path, note: Option<&str>) {
     } else {
         let _ = std::fs::remove_file(wav);
     }
+    started
+}
+
+/// A recording waiting its turn, and the note to show when it runs.
+struct Said {
+    wav: PathBuf,
+    note: Option<&'static str>,
+}
+
+/// Whether the running task clicks and types: keys held meanwhile would
+/// change what it types.
+pub fn drive_task_running() -> bool {
+    with_popover(|p| p.task.is_some() && p.driving).unwrap_or(false)
+}
+
+fn wait_for_turn(said: Said) {
+    match with_popover(|p| p.waiting.add(said)) {
+        Some(Queued::Waiting(0)) => show_output("(heard: it runs when this task is done)"),
+        Some(Queued::Waiting(before)) => show_output(&format!(
+            "(heard: it runs when this task is done, after {before} more)"
+        )),
+        Some(Queued::Full(said)) => {
+            let _ = std::fs::remove_file(said.wav);
+            show_output(LINE_FULL);
+        }
+        None => {}
+    }
+}
+
+/// The task ended: after a success the next waiting request runs; after
+/// a failure or a stop, those waiting likely depended on it, so they go.
+fn run_waiting(succeeded: bool) {
+    if !succeeded {
+        drop_waiting("this task did not finish");
+        return;
+    }
+    start_next_soon();
+}
+
+/// The next waiting request starts from a timer of the popover's, not in
+/// the middle of handling the task that ended.
+fn start_next_soon() {
+    if let Some(window) = with_popover(|p| (!p.waiting.is_empty()).then_some(p.window)).flatten() {
+        // SAFETY: our own window; the timer is killed when it fires.
+        let _ = unsafe { SetTimer(Some(window), NEXT_TIMER, NEXT_AFTER_MS, None) };
+    }
+}
+
+fn start_next_waiting(window: HWND) {
+    // SAFETY: our own window's timer.
+    let _ = unsafe { KillTimer(Some(window), NEXT_TIMER) };
+    let Some((free, mode)) =
+        with_popover(|p| (p.task.is_none() && !p.asking, selected_mode(p.mode_box)))
+    else {
+        return;
+    };
+    if !free {
+        // Whatever runs now starts the next one when it ends.
+        return;
+    }
+    // Ctrl down while a task types would turn its keys into shortcuts:
+    // wait for the keys to come up (a push to talk joins the line).
+    let types = matches!(mode, TaskMode::Drive | TaskMode::Background);
+    if types && (super::talk_key::is_held() || super::talk_key::any_key_down()) {
+        // A push to talk (up to 2 minutes) is not a key stuck down.
+        let recording = super::talk_key::is_held();
+        let since = with_popover(|p| {
+            if recording {
+                p.keys_down_since = None;
+            }
+            *p.keys_down_since.get_or_insert_with(Instant::now)
+        });
+        if since.is_some_and(|since| since.elapsed() > LONGEST_KEY_WAIT) {
+            drop_waiting("Ctrl or Space stayed down");
+        } else {
+            start_next_soon();
+        }
+        return;
+    }
+    with_popover(|p| p.keys_down_since = None);
+    let Some(Some((said, brain))) =
+        with_popover(|p| p.waiting.take_next().map(|said| (said, p.brain.clone())))
+    else {
+        return;
+    };
+    // In view: a Drive question it may ask is not missed.
+    show_quietly(&brain);
+    show_output("(running the next request you said)");
+    if !start_spoken(&said.wav, said.note, Earlier::Keep) {
+        drop_waiting("that request did not start");
+    }
+}
+
+/// Every waiting request goes, its recording deleted, saying `why`.
+fn drop_waiting(why: &str) {
+    let dropped = take_waiting();
+    // The agents, and the Run button, waited for the line to end.
+    if !task_running() {
+        set_running(false);
+        super::shell::resume_agents();
+    }
+    if !dropped.is_empty() {
+        show_output(&format!(
+            "({why}, so the {} request(s) said after it were dropped: say them again)",
+            dropped.len()
+        ));
+    }
+}
+
+/// Every waiting request taken out, its recording deleted.
+fn take_waiting() -> Vec<Said> {
+    with_popover(|p| p.keys_down_since = None);
+    let dropped = with_popover(|p| p.waiting.drop_all()).unwrap_or_default();
+    for said in &dropped {
+        let _ = std::fs::remove_file(&said.wav);
+    }
+    dropped
 }
 
 /// The brain's state changed; the next task uses it.
@@ -175,6 +355,8 @@ pub fn handles_dialog_key(message: &MSG) -> bool {
 
 /// Stop any running task and forget the popover.
 pub fn close() {
+    // Recordings waiting their turn are deleted, not left behind.
+    take_waiting();
     // Dropping a running task stops it; its recording goes too.
     if let Some(Some(speech)) = POPOVER
         .with_borrow_mut(Option::take)
@@ -323,6 +505,10 @@ fn create(brain: BrainStatus) -> windows::core::Result<Popover> {
             asking: false,
             watching: None,
             recent: RecentTasks::default(),
+            waiting: Waiting::default(),
+            driving: false,
+            keys_down_since: None,
+            stop_pressed: false,
         })
     }
 }
@@ -411,6 +597,10 @@ extern "system" fn window_procedure(
             take_task_events();
             LRESULT(0)
         }
+        WM_TIMER if wparam.0 == NEXT_TIMER => {
+            start_next_waiting(window);
+            LRESULT(0)
+        }
         WM_CLOSE => {
             hide(window);
             LRESULT(0)
@@ -430,12 +620,24 @@ fn run_task() {
         return;
     };
     let text = window_text(task_box);
-    start_request(|url, mode, app| TaskRequest::new(url, &text, mode, app));
+    start_request(Earlier::Clear, |url, mode, app| {
+        TaskRequest::new(url, &text, mode, app)
+    });
 }
 
 /// Start the task `request` builds from the brain's address and the chosen
 /// mode and app. One task at a time. True when it started.
+/// What a new task does with the output shown before it.
+#[derive(Clone, Copy, PartialEq)]
+enum Earlier {
+    Clear,
+    /// It is the next request in line, run after the one shown, which
+    /// stays in view.
+    Keep,
+}
+
 fn start_request(
+    earlier: Earlier,
     request: impl FnOnce(&str, TaskMode, &str) -> Result<TaskRequest, &'static str>,
 ) -> bool {
     let Some((window, mode_box, app_box, brain, sender, busy)) = with_popover(|p| {
@@ -445,13 +647,18 @@ fn start_request(
             p.app_box,
             p.brain.clone(),
             p.events_sender.clone(),
-            p.task.is_some() || p.asking,
+            // A request from the line may start with others behind it.
+            match earlier {
+                Earlier::Clear => p.busy(),
+                Earlier::Keep => p.task.is_some() || p.asking,
+            },
         )
     }) else {
         return false;
     };
     if busy {
-        show_output(BUSY);
+        let waiting = with_popover(|p| p.task.is_none() && !p.waiting.is_empty());
+        show_output(if waiting == Some(true) { WAITING } else { BUSY });
         return false;
     }
     let (mode, app) = (selected_mode(mode_box), window_text(app_box));
@@ -465,6 +672,10 @@ fn start_request(
             // Not kept for the next run, or the next spoken task, either.
             back_to_dry_run();
             show_output(DRIVE_DECLINED);
+            // The agents may have been kept out while the box was open.
+            if !task_running() {
+                super::shell::resume_agents();
+            }
             return false;
         }
     }
@@ -472,7 +683,9 @@ fn start_request(
         BrainStatus::Ready { url } => request(url, mode, &app).map_err(str::to_string),
         other => Err(other.menu_line()),
     };
-    with_popover(|p| p.output.clear());
+    if earlier == Earlier::Clear {
+        with_popover(|p| p.output.clear());
+    }
     // The brain serves other agents only while one session is connected:
     // theirs waits until this task ends.
     if request.is_ok() {
@@ -487,7 +700,10 @@ fn start_request(
     match started {
         Ok((task, echo)) => {
             keep_task_choice(mode, &app);
-            with_popover(|p| p.task = Some(task));
+            with_popover(|p| {
+                p.task = Some(task);
+                p.driving = matches!(mode, TaskMode::Drive | TaskMode::Background);
+            });
             show_output(&echo);
             set_running(true);
             // Full-screen Drive types into the window in front: never this one.
@@ -609,8 +825,15 @@ fn start_task(
     .map_err(|e| format!("cannot start glide.exe: {e}"))
 }
 
+/// Stop the running task; with none running, clear the waiting line.
 fn stop_task() {
-    with_popover(|p| p.task.as_ref().map(TaskProcess::stop));
+    let running = with_popover(|p| {
+        p.stop_pressed = p.task.is_some();
+        p.task.as_ref().map(TaskProcess::stop).is_some()
+    });
+    if running == Some(false) {
+        drop_waiting("you pressed Stop");
+    }
 }
 
 fn take_task_events() {
@@ -631,8 +854,14 @@ fn take_task_events() {
                     let _ = std::fs::remove_file(speech);
                 }
                 show_output(&finished_line(code));
-                set_running(false);
-                super::shell::resume_agents();
+                // Stop pressed as it ended on its own still stops the line.
+                let stop_pressed = with_popover(|p| std::mem::take(&mut p.stop_pressed));
+                run_waiting(code == Some(0) && stop_pressed != Some(true));
+                // Requests waiting keep Stop on, to clear them.
+                set_running(task_running());
+                if !task_running() {
+                    super::shell::resume_agents();
+                }
             }
         }
     }

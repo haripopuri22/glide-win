@@ -16,6 +16,7 @@ mod status;
 mod talk_key;
 pub mod task;
 pub mod task_process;
+pub mod waiting;
 
 #[cfg(windows)]
 pub use shell::{TRAY_MUTEX, run};

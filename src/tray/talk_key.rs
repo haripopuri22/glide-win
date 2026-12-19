@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_CONTROL,
-    VK_SPACE,
+    VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 
@@ -151,6 +151,16 @@ pub fn finish(window: HWND) -> Option<Result<Talked, String>> {
         wav,
         cut: recording.ran_too_long(),
     }))
+}
+
+/// Whether a talk key or a modifier is down now, held for glide or not:
+/// Ctrl, Alt, Shift or Win down would turn what a task types into
+/// shortcuts.
+pub fn any_key_down() -> bool {
+    [VK_SPACE, VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN]
+        .into_iter()
+        // SAFETY: reads the keyboard state; no pointers.
+        .any(|key| unsafe { GetAsyncKeyState(i32::from(key.0)) } < 0)
 }
 
 fn keys_down() -> bool {
