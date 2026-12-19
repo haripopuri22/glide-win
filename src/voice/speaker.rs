@@ -99,13 +99,14 @@ fn send(order: Order) {
 fn speak(orders: Receiver<Order>) {
     use windows::Win32::Foundation::WAIT_OBJECT_0;
     use windows::Win32::Media::Speech::{
-        ISpVoice, SPF_ASYNC, SPF_IS_NOT_XML, SPF_PURGEBEFORESPEAK, SpVoice,
+        ISpVoice, SPF_ASYNC, SPF_IS_NOT_XML, SPF_PURGEBEFORESPEAK, SPRS_IS_SPEAKING, SPVOICESTATUS,
+        SpVoice,
     };
     use windows::Win32::System::Com::{
         CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
     };
     use windows::Win32::System::Threading::WaitForSingleObject;
-    use windows::core::HSTRING;
+    use windows::core::{HSTRING, PWSTR};
 
     // SAFETY: COM is started on this thread and used only from it; the
     // voice is released before COM is uninitialized. The done event is the
@@ -115,8 +116,17 @@ fn speak(orders: Receiver<Order>) {
             return;
         }
         if let Ok(voice) = CoCreateInstance::<_, ISpVoice>(&SpVoice, None, CLSCTX_ALL) {
-            // Signalled once everything queued is said.
+            // Signalled once everything queued is said; the voice's own
+            // state must agree, so a signal left from before is not taken.
             let done = voice.SpeakCompleteEvent();
+            let is_idle = || {
+                let mut status = SPVOICESTATUS::default();
+                let mut bookmark = PWSTR::null();
+                WaitForSingleObject(done, 0) == WAIT_OBJECT_0
+                    && voice.GetStatus(&mut status, &mut bookmark).is_ok()
+                    && status.dwRunningState & SPRS_IS_SPEAKING.0 as u32 == 0
+                    && status.ulCurrentStream >= status.ulLastStreamQueued
+            };
             let mut speaking = false;
             loop {
                 let order = if speaking {
@@ -124,7 +134,7 @@ fn speak(orders: Receiver<Order>) {
                     match orders.recv_timeout(LOOK_EVERY) {
                         Ok(order) => order,
                         Err(RecvTimeoutError::Timeout) => {
-                            speaking = WaitForSingleObject(done, 0) != WAIT_OBJECT_0;
+                            speaking = !is_idle();
                             continue;
                         }
                         Err(RecvTimeoutError::Disconnected) => break,
@@ -169,10 +179,7 @@ mod tests {
 
     #[test]
     fn a_reply_is_said_on_one_line() {
-        assert_eq!(
-            speakable("  Kailee Himes\nsent it.  "),
-            "Kailee Himes sent it."
-        );
+        assert_eq!(speakable("  Alex\nsent it.  "), "Alex sent it.");
     }
 
     /// Speaks aloud: run by hand with `--ignored`.

@@ -166,14 +166,14 @@ mod tests {
         assert_eq!(recent.as_memory(now), "");
         recent.remember(finished("open mail", "done: Mail is open"), now);
         recent.remember(
-            finished("check Kylie's last message", "done: it says hi"),
+            finished("check Alex's last message", "done: it says hi"),
             now,
         );
         assert_eq!(
             recent.as_memory(now),
             "Recent tasks:\n\
              - The user asked: open mail. It ended: done: Mail is open\n\
-             - The user asked: check Kylie's last message. It ended: done: it says hi\n"
+             - The user asked: check Alex's last message. It ended: done: it says hi\n"
         );
     }
 
@@ -226,10 +226,10 @@ mod tests {
     #[test]
     fn an_answer_is_how_a_question_ended() {
         let mut watching = Watching::typed("who wrote last?");
-        watching.line("say: Kailee Himes.");
+        watching.line("say: Alex.");
         assert_eq!(
             watching.finished(true),
-            Some(finished("who wrote last?", "answered: Kailee Himes."))
+            Some(finished("who wrote last?", "answered: Alex."))
         );
     }
 

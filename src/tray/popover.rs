@@ -870,7 +870,9 @@ fn take_task_events() {
                         log.line(&line);
                     }
                 });
-                if let Some(reply) = super::task::reply_in(&line) {
+                // Once the user stopped it, its last lines are not said.
+                let stopped = with_popover(|p| p.stop_pressed).unwrap_or(true);
+                if let (Some(reply), false) = (super::task::reply_in(&line), stopped) {
                     crate::voice::speaker::say(reply);
                 }
                 show_output(&line);
