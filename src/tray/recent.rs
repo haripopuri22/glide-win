@@ -112,12 +112,12 @@ impl Watching {
     }
 
     pub fn line(&mut self, line: &str) {
-        let line = without_time(line);
+        let line = super::task::without_time(line);
         if let Some(heard) = line.strip_prefix("heard: ") {
             self.request.get_or_insert_with(|| heard.to_string());
         } else if let Some(done) = line.strip_prefix("done: ") {
             self.done = Some(done.to_string());
-        } else if let Some(answer) = line.strip_prefix("say: ") {
+        } else if let Some(answer) = super::task::reply_in(line) {
             // Guide's answer, or what the brain told the user.
             self.answer = Some(answer.to_string());
         } else if !line.trim().is_empty() {
@@ -146,13 +146,6 @@ impl Watching {
             outcome,
         })
     }
-}
-
-/// The line without the `[t=ms] ` that GLIDE_TIMES puts in front.
-fn without_time(line: &str) -> &str {
-    line.strip_prefix("[t=")
-        .and_then(|rest| rest.split_once("] "))
-        .map_or(line, |(_, line)| line)
 }
 
 #[cfg(test)]

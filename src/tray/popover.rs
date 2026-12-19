@@ -846,6 +846,7 @@ fn start_task(
 
 /// Stop the running task; with none running, clear the waiting line.
 fn stop_task() {
+    crate::voice::speaker::hush();
     let running = with_popover(|p| {
         p.stop_pressed = p.task.is_some();
         p.task.as_ref().map(TaskProcess::stop).is_some()
@@ -869,6 +870,9 @@ fn take_task_events() {
                         log.line(&line);
                     }
                 });
+                if let Some(reply) = super::task::reply_in(&line) {
+                    crate::voice::speaker::say(reply);
+                }
                 show_output(&line);
             }
             TaskEvent::Finished(code) => {

@@ -23,6 +23,8 @@ pub struct Settings {
     pub mode: Option<String>,
     /// The app named in the popover for the last task (`notepad`).
     pub app: Option<String>,
+    /// glide's replies are not said aloud (`replies=silent`).
+    pub silent_replies: bool,
 }
 
 impl Settings {
@@ -40,6 +42,7 @@ impl Settings {
                 Some(("hands_free", value)) => settings.hands_free = value.trim() == "on",
                 Some(("mode", value)) => settings.mode = non_empty(value),
                 Some(("app", value)) => settings.app = non_empty(value),
+                Some(("replies", value)) => settings.silent_replies = value.trim() == "silent",
                 _ => {}
             }
         }
@@ -66,6 +69,9 @@ impl Settings {
         }
         if let Some(app) = &self.app {
             text.push_str(&format!("app={}\n", one_line(app)));
+        }
+        if self.silent_replies {
+            text.push_str("replies=silent\n");
         }
         text
     }
@@ -211,6 +217,7 @@ mod tests {
             hands_free: true,
             mode: Some("drive".into()),
             app: Some("notepad".into()),
+            silent_replies: true,
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);

@@ -59,6 +59,9 @@ bundled brain.
   **Drive** once (glide keeps the mode and app of your last task), and say "Hey glide, open
   Notepad". Windows' own speech engine
   listens for the wake phrase offline; only what follows it is sent.
+- **Hear the answer:** glide says its replies aloud in Windows' own voice
+  ("Kailee Himes sent it"). Turn it off with **Say glide's replies aloud** in
+  the tray menu.
 - **Pick the model:** right-click the icon, **Model**. A model is offered when
   its key is in your environment (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
   `GEMINI_API_KEY`, `OPENROUTER_API_KEY`); **Demo** runs offline. Speech is
