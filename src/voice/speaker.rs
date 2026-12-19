@@ -16,6 +16,10 @@ use std::time::{Duration, Instant};
 const LONGEST: usize = 600;
 /// How often the speaking thread looks whether it is still speaking.
 const LOOK_EVERY: Duration = Duration::from_millis(100);
+/// The longest glide counts as speaking after its last reply began: a
+/// voice that never reports done (no speakers) must not keep hands-free
+/// deaf.
+const LONGEST_SPEAKING: Duration = Duration::from_secs(90);
 
 static ON: AtomicBool = AtomicBool::new(true);
 static LAST_SPOKE: Mutex<Option<Instant>> = Mutex::new(None);
@@ -103,7 +107,8 @@ fn speak(orders: Receiver<Order>) {
         SpVoice,
     };
     use windows::Win32::System::Com::{
-        CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+        CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+        CoUninitialize,
     };
     use windows::Win32::System::Threading::WaitForSingleObject;
     use windows::core::{HSTRING, PWSTR};
@@ -119,22 +124,39 @@ fn speak(orders: Receiver<Order>) {
             // Signalled once everything queued is said; the voice's own
             // state must agree, so a signal left from before is not taken.
             let done = voice.SpeakCompleteEvent();
+            // Its state unreadable counts as idle: glide never stays
+            // "speaking" on a voice that cannot say.
             let is_idle = || {
+                if WaitForSingleObject(done, 0) != WAIT_OBJECT_0 {
+                    return false;
+                }
                 let mut status = SPVOICESTATUS::default();
                 let mut bookmark = PWSTR::null();
-                WaitForSingleObject(done, 0) == WAIT_OBJECT_0
-                    && voice.GetStatus(&mut status, &mut bookmark).is_ok()
-                    && status.dwRunningState & SPRS_IS_SPEAKING.0 as u32 == 0
-                    && status.ulCurrentStream >= status.ulLastStreamQueued
+                let read = voice.GetStatus(&mut status, &mut bookmark).is_ok();
+                // SAPI allocates the bookmark for the caller to free.
+                if !bookmark.is_null() {
+                    CoTaskMemFree(Some(bookmark.0 as _));
+                }
+                !read
+                    || (status.dwRunningState & SPRS_IS_SPEAKING.0 as u32 == 0
+                        && status.ulCurrentStream >= status.ulLastStreamQueued)
             };
             let mut speaking = false;
+            let mut began = Instant::now();
             loop {
                 let order = if speaking {
                     spoke_now();
                     match orders.recv_timeout(LOOK_EVERY) {
                         Ok(order) => order,
                         Err(RecvTimeoutError::Timeout) => {
-                            speaking = !is_idle();
+                            speaking = !is_idle() && began.elapsed() < LONGEST_SPEAKING;
+                            if !speaking {
+                                let _ = voice.Speak(
+                                    &HSTRING::new(),
+                                    (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32,
+                                    None,
+                                );
+                            }
                             continue;
                         }
                         Err(RecvTimeoutError::Disconnected) => break,
@@ -146,13 +168,16 @@ fn speak(orders: Receiver<Order>) {
                     }
                 };
                 speaking = match order {
-                    Order::Say(text) => voice
-                        .Speak(
-                            &HSTRING::from(text),
-                            (SPF_ASYNC.0 | SPF_IS_NOT_XML.0) as u32,
-                            None,
-                        )
-                        .is_ok(),
+                    Order::Say(text) => {
+                        began = Instant::now();
+                        voice
+                            .Speak(
+                                &HSTRING::from(text),
+                                (SPF_ASYNC.0 | SPF_IS_NOT_XML.0) as u32,
+                                None,
+                            )
+                            .is_ok()
+                    }
                     Order::Hush => {
                         let _ = voice.Speak(
                             &HSTRING::new(),
