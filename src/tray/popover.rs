@@ -51,6 +51,7 @@ const OUTPUT_LINES: usize = 500;
 const NEXT_TIMER: usize = 1;
 /// How soon it does, and how often it looks again while keys are down.
 const NEXT_AFTER_MS: u32 = 300;
+const ANSWER_DRIVE_FIRST: &str = "(not kept: answer the Drive question first, then say it again)";
 const WAITING: &str = "Spoken requests are waiting their turn: press Stop to clear them.";
 /// How long the next request waits for the talk keys to come up.
 const LONGEST_KEY_WAIT: Duration = Duration::from_secs(30);
@@ -84,6 +85,8 @@ struct Popover {
     driving: bool,
     /// Since when the next request has waited for the talk keys.
     keys_down_since: Option<Instant>,
+    /// Stop was pressed for the running task, even if it ended anyway.
+    stop_pressed: bool,
 }
 
 impl Popover {
@@ -145,6 +148,11 @@ pub fn show_listening(brain: &BrainStatus, line: &str) -> bool {
     if !show_quietly(brain) {
         return false;
     }
+    // A request said now would be thrown away if the answer is No.
+    if with_popover(|p| p.asking && p.task.is_none() && p.waiting.is_empty()).unwrap_or(false) {
+        show_output(ANSWER_DRIVE_FIRST);
+        return false;
+    }
     match with_popover(|p| p.busy()) {
         None => false,
         // What is said now waits its turn: the output in view stays.
@@ -186,7 +194,7 @@ pub fn run_spoken(brain: &BrainStatus, wav: &Path, note: Option<&'static str>) {
     // The Drive box may be answered No, and then no task ends to run it.
     if with_popover(|p| p.asking).unwrap_or(false) {
         let _ = std::fs::remove_file(wav);
-        show_output("(not kept: answer the Drive question first, then say it again)");
+        show_output(ANSWER_DRIVE_FIRST);
         return;
     }
     start_spoken(wav, note, Earlier::Clear);
@@ -269,7 +277,14 @@ fn start_next_waiting(window: HWND) {
     // wait for the keys to come up (a push to talk joins the line).
     let types = matches!(mode, TaskMode::Drive | TaskMode::Background);
     if types && (super::talk_key::is_held() || super::talk_key::any_key_down()) {
-        let since = with_popover(|p| *p.keys_down_since.get_or_insert_with(Instant::now));
+        // A push to talk (up to 2 minutes) is not a key stuck down.
+        let recording = super::talk_key::is_held();
+        let since = with_popover(|p| {
+            if recording {
+                p.keys_down_since = None;
+            }
+            *p.keys_down_since.get_or_insert_with(Instant::now)
+        });
         if since.is_some_and(|since| since.elapsed() > LONGEST_KEY_WAIT) {
             drop_waiting("Ctrl or Space stayed down");
         } else {
@@ -487,6 +502,7 @@ fn create(brain: BrainStatus) -> windows::core::Result<Popover> {
             waiting: Waiting::default(),
             driving: false,
             keys_down_since: None,
+            stop_pressed: false,
         })
     }
 }
@@ -650,6 +666,10 @@ fn start_request(
             // Not kept for the next run, or the next spoken task, either.
             back_to_dry_run();
             show_output(DRIVE_DECLINED);
+            // The agents may have been kept out while the box was open.
+            if !task_running() {
+                super::shell::resume_agents();
+            }
             return false;
         }
     }
@@ -801,7 +821,10 @@ fn start_task(
 
 /// Stop the running task; with none running, clear the waiting line.
 fn stop_task() {
-    let running = with_popover(|p| p.task.as_ref().map(TaskProcess::stop).is_some());
+    let running = with_popover(|p| {
+        p.stop_pressed = p.task.is_some();
+        p.task.as_ref().map(TaskProcess::stop).is_some()
+    });
     if running == Some(false) {
         drop_waiting("you pressed Stop");
     }
@@ -825,7 +848,9 @@ fn take_task_events() {
                     let _ = std::fs::remove_file(speech);
                 }
                 show_output(&finished_line(code));
-                run_waiting(code == Some(0));
+                // Stop pressed as it ended on its own still stops the line.
+                let stop_pressed = with_popover(|p| std::mem::take(&mut p.stop_pressed));
+                run_waiting(code == Some(0) && stop_pressed != Some(true));
                 // Requests waiting keep Stop on, to clear them.
                 set_running(task_running());
                 if !task_running() {
