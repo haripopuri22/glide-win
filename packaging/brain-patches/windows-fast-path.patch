@@ -1,42 +1,87 @@
+diff --git a/src/freefall/brain/loop.py b/src/freefall/brain/loop.py
+index af17710..d68e0d5 100644
+--- a/src/freefall/brain/loop.py
++++ b/src/freefall/brain/loop.py
+@@ -118,7 +118,8 @@ BACKGROUND_OPENED = (
+ UNKNOWN_FOCUS = "the focused element is unknown"
+ FOCUS_REPORT_WAIT_S = 2.5
+ 
+-TEXT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "field", "combobox"}
++# glide-win: "textfield", glide's native single-line Windows Edit.
++TEXT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "field", "textfield", "combobox"}
+ 
+ 
+ def moves_focus(cmd: Command) -> bool:
 diff --git a/src/freefall/safety/gate.py b/src/freefall/safety/gate.py
-index 27bc0f9..49e6e75 100644
+index 27bc0f9..08c3fe5 100644
 --- a/src/freefall/safety/gate.py
 +++ b/src/freefall/safety/gate.py
+@@ -1442,11 +1442,11 @@ SAFE_KEYS = {"up", "down", "left", "right", "tab", "escape", "pageup", "pagedown
+ # Text inputs as the clients report them (macOS AX roles; "field", "combobox"
+ # and "document" from Windows UIA and Linux AT-SPI). Return in one can send a
+ # message, submit a form or post: a chat composer is a text area like any
+-# other (dev #353).
+-TEXT_INPUT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "field", "combobox", "document"}
++# other (dev #353). glide-win: "textfield", glide's native single-line Edit.
++TEXT_INPUT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "field", "textfield", "combobox", "document"}
+ # Single-line inputs, where a search or address field's Return only searches
+ # or opens the address. A text area or document is never one of these.
+-SINGLE_LINE_ROLES = {"AXTextField", "AXSearchField", "AXComboBox", "field", "combobox"}
++SINGLE_LINE_ROLES = {"AXTextField", "AXSearchField", "AXComboBox", "field", "textfield", "combobox"}
+ # Browser address bars, by their exact identifier or exact accessible name,
+ # never by a word in a label ("Email address" and "Search notes" are form
+ # fields): Safari's and Firefox's identifiers, the Chromium browsers' name,
 @@ -1709,7 +1709,12 @@ TEXT_VERBS = {"type", "el_type"}
  # fake a text role. AXTextArea is left out (documents, terminals, code
  # editors), and so is AXComboBox (a select-style combo box picks an option,
  # such as Delete, from one typed letter).
 -FAST_INPUT_ROLES = {"AXTextField", "AXSearchField"}
-+# glide-win: "field" is how the Windows client names a text box (UIA Edit).
-+# Its element lines act through UI Automation only (SetValue, Focus), never
-+# with a click or keys at the element's centre, which `ax_only` asks of the
-+# Mac client. A password box never reaches the table: the client core leaves
-+# secure fields out of it, and refuses one by element.
-+FAST_INPUT_ROLES = {"AXTextField", "AXSearchField", "field"}
++# glide-win: "textfield" is how glide lists a native single-line Win32 Edit
++# (never a multi-line one, a document or a web page's input, which stay
++# "field"). Its element lines act through UI Automation only (SetValue,
++# Focus), never with a click or keys at the element's centre, which
++# `ax_only` asks of the Mac client. A password box never reaches the table.
++FAST_INPUT_ROLES = {"AXTextField", "AXSearchField", "textfield"}
  FAST_VERBS = {"el_press", "el_type"}
  # A fast line goes to the client with `ax_only`: if the field refuses AX
  # focus, the client refuses the line with this error instead of clicking or
-@@ -2082,6 +2087,12 @@ class SafetyGate:
+@@ -1854,6 +1859,17 @@ def risk_answer(answers, name: str) -> Answer | None:
+     return None
+ 
+ 
++def native_unnumbered(el: dict) -> dict:
++    """glide-win: a native Win32 Edit's automation id is its control number
++    ("1"), no name anyone sees; the digit rule is for names such as "Digit
++    1". Only for "textfield" (glide checked the id is the control number)
++    and only the `id` key: a title or label stays a name."""
++    ident = el.get("id")
++    if el.get("role") == "textfield" and isinstance(ident, str) and ident.strip().isdigit():
++        return {k: v for k, v in el.items() if k != "id"}
++    return el
++
++
+ class SafetyGate:
+     def __init__(
+         self,
+@@ -2081,7 +2097,7 @@ class SafetyGate:
+             return False
          if not element_name(el) or element_dialog(el):
              return False  # unnamed, or in a dialog: the screen decides
-         names = element_names(el)
-+        ident = el.get("id")
-+        if isinstance(ident, str) and ident.strip().isdigit():
-+            # glide-win: a Win32 control's automation id is its control
-+            # number ("1"), no name anyone sees; the digit rule is for names
-+            # like "Digit 1". A field named by its number alone stays out.
-+            names = [n for n in names if n != ident.strip()]
+-        names = element_names(el)
++        names = element_names(native_unnumbered(el))
          return bool(names) and all(fast_name_ok(n) for n in names)
  
      def fast_allow(self, cmd: Command, held: Iterable[str] = ()) -> str | None:
 diff --git a/tests/test_glide_windows_fast_path.py b/tests/test_glide_windows_fast_path.py
 new file mode 100644
-index 0000000..840cd80
+index 0000000..c2519b7
 --- /dev/null
 +++ b/tests/test_glide_windows_fast_path.py
-@@ -0,0 +1,55 @@
-+"""glide-win: the gate's fast path on Windows, where the client names a text
-+box (UIA Edit) "field". No model calls, no network, no OS input."""
+@@ -0,0 +1,76 @@
++"""glide-win: the gate's fast path on Windows. glide lists a native
++single-line Win32 Edit as "textfield"; any other text box (a multi-line
++Edit, a document, a web page's input) stays "field". No model calls, no
++network, no OS input."""
 +
 +import asyncio
 +
@@ -56,8 +101,16 @@ index 0000000..840cd80
 +    as_brain_host(monkeypatch, "windows")
 +
 +
++def box(role, title, **kw):
++    return dict(dict(n=3, role=role, title=title, x=4, y=34, w=60, h=8), **kw)
++
++
++def textfield(title, **kw):
++    return box("textfield", title, **kw)
++
++
 +def field(title, **kw):
-+    return dict(dict(n=3, role="field", title=title, x=4, y=34, w=60, h=8), **kw)
++    return box("field", title, **kw)
 +
 +
 +def verdict(element, line):
@@ -68,9 +121,9 @@ index 0000000..840cd80
 +
 +
 +@pytest.mark.parametrize("line", ["press #3", 'type #3 "Jev"'])
-+@pytest.mark.parametrize("element", [field("Search"), field("Search for", id="1")])
-+def test_a_named_windows_field_takes_the_fast_path(element, line):
-+    # A Win32 control's automation id is its control number: not a name.
++@pytest.mark.parametrize("element", [textfield("Search"), textfield("Search for", id="1")])
++def test_a_named_native_textfield_takes_the_fast_path(element, line):
++    # A native Edit's automation id is its control number: not a name.
 +    v, calls = verdict(element, line)
 +    assert v.fast and v.action == "allow" and calls == 0
 +
@@ -78,15 +131,26 @@ index 0000000..840cd80
 +@pytest.mark.parametrize(
 +    "element",
 +    [
-+        field("Password"),  # a credential, by its name
-+        field("1"),  # named by a number: digits fail closed
-+        field("", id="1"),  # named by its control number alone
-+        field("Digit 1", id="7"),  # a code box, by its name
-+        field("Search", id="otp-1"),  # an id that is more than a number
-+        field("Search", dialog='Delete "Report 12"?'),  # in a dialog: the screen decides
++        field("Search"),  # a web input, a multi-line Edit or a document
++        field("Text editor"),
++        field("Enter", id="2"),  # a web code box: its id still counts
++        textfield("Password"),  # a credential, by its name
++        textfield("1"),  # named by a number: digits fail closed
++        textfield("1", id="1"),  # the title stays a name
++        textfield("", id="1"),  # named by its control number alone
++        textfield("Digit 1", id="7"),  # a code box, by its name
++        textfield("Search", id="otp-1"),  # an id that is more than a number
++        textfield("Search", dialog='Delete "Report 12"?'),  # in a dialog: the screen decides
 +    ],
 +)
-+def test_other_windows_fields_still_ask_the_decider(element):
++def test_other_windows_text_boxes_still_ask_the_decider(element):
 +    assert not SafetyGate(None, platform="windows").fast_field(element)
 +    v, calls = verdict(element, 'type #3 "Jev"')
 +    assert not v.fast and calls == 1
++
++
++def test_a_textfield_is_a_single_line_text_input():
++    from freefall.brain.loop import TEXT_ROLES
++    from freefall.safety.gate import SINGLE_LINE_ROLES, TEXT_INPUT_ROLES
++
++    assert {"textfield"} <= TEXT_ROLES & SINGLE_LINE_ROLES & TEXT_INPUT_ROLES

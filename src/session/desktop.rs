@@ -23,6 +23,7 @@ use super::open_app;
 use super::options::TaskOptions;
 use super::owner::{OwnerProof, OwnerToken};
 use super::safe_typing::{SafeTyping, typing_refused};
+use super::single_line_fields::{self, SingleLineFields};
 use super::task::{Ask, Shared, run_task, stay_connected};
 use super::threaded::Threaded;
 use crate::brain::announced_owner;
@@ -84,6 +85,12 @@ fn start(
     backends.ax = Box::new(EditableDocuments::new(
         ax,
         Box::new(editable_documents::writable_documents),
+    ));
+    // A native one-line text box is a textfield, as on the Mac.
+    let ax = std::mem::replace(&mut backends.ax, Box::new(NoAx));
+    backends.ax = Box::new(SingleLineFields::new(
+        ax,
+        Box::new(single_line_fields::single_line_edits),
     ));
     // Multitask: Background typing reaches the control it clicked, while
     // the user keeps working in another app.

@@ -77,7 +77,7 @@ impl Accessibility for EditableDocuments {
 }
 
 /// The frame pixels of a screen rectangle, as upstream maps element rects.
-fn frame_rect(screen: [f64; 4], region: [f64; 4], frame: [u32; 2]) -> [i64; 4] {
+pub(crate) fn frame_rect(screen: [f64; 4], region: [f64; 4], frame: [u32; 2]) -> [i64; 4] {
     let sx = f64::from(frame[0]) / region[2];
     let sy = f64::from(frame[1]) / region[3];
     [
@@ -109,7 +109,7 @@ fn relabel(nodes: &mut [AxNode], writable: &[[i64; 4]], relabelled: &mut Vec<[i6
 }
 
 /// Upstream's own tolerance for one element seen twice.
-fn same_rect(a: [i64; 4], b: [i64; 4]) -> bool {
+pub(crate) fn same_rect(a: [i64; 4], b: [i64; 4]) -> bool {
     a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 1)
 }
 
