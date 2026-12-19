@@ -1,23 +1,40 @@
 //! What the running tray started with, for `glide doctor`: whether it got
-//! Ctrl+Space, and which model key names it saw (names only, never values).
+//! Ctrl+Space (or the user turned it off), and which model key names it
+//! saw (names only, never values).
 //! A tray keeps the environment it started with, so a key set later is
 //! not the tray's until it starts again.
 
 use std::path::PathBuf;
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TalkKeyHold {
+    /// The tray holds Ctrl+Space.
+    Held,
+    /// Another app has it.
+    Taken,
+    /// The user turned hold-to-talk off in the tray menu.
+    Off,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrayState {
-    pub talk_key_held: bool,
+    pub talk_key: TalkKeyHold,
     pub keys: Vec<String>,
 }
 
 impl TrayState {
     pub fn parse(text: &str) -> Option<Self> {
-        let mut talk_key_held = None;
+        let mut talk_key = None;
         let mut keys = Vec::new();
         for line in text.lines() {
             match line.split_once('=') {
-                Some(("talk_key", value)) => talk_key_held = Some(value.trim() == "held"),
+                Some(("talk_key", value)) => {
+                    talk_key = Some(match value.trim() {
+                        "held" => TalkKeyHold::Held,
+                        "off" => TalkKeyHold::Off,
+                        _ => TalkKeyHold::Taken,
+                    });
+                }
                 Some(("keys", value)) => {
                     keys = value
                         .split(',')
@@ -30,13 +47,17 @@ impl TrayState {
             }
         }
         Some(Self {
-            talk_key_held: talk_key_held?,
+            talk_key: talk_key?,
             keys,
         })
     }
 
     pub fn to_text(&self) -> String {
-        let talk_key = if self.talk_key_held { "held" } else { "taken" };
+        let talk_key = match self.talk_key {
+            TalkKeyHold::Held => "held",
+            TalkKeyHold::Taken => "taken",
+            TalkKeyHold::Off => "off",
+        };
         format!("talk_key={talk_key}\nkeys={}\n", self.keys.join(","))
     }
 
@@ -70,15 +91,17 @@ mod tests {
     #[test]
     fn the_state_survives_a_round_trip() {
         let state = TrayState {
-            talk_key_held: true,
+            talk_key: TalkKeyHold::Held,
             keys: vec!["OPENAI_API_KEY".into(), "GEMINI_API_KEY".into()],
         };
         assert_eq!(TrayState::parse(&state.to_text()), Some(state));
-        let none = TrayState {
-            talk_key_held: false,
-            keys: vec![],
-        };
-        assert_eq!(TrayState::parse(&none.to_text()), Some(none));
+        for talk_key in [TalkKeyHold::Taken, TalkKeyHold::Off] {
+            let none = TrayState {
+                talk_key,
+                keys: vec![],
+            };
+            assert_eq!(TrayState::parse(&none.to_text()), Some(none));
+        }
     }
 
     #[test]

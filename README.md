@@ -54,7 +54,9 @@ bundled brain.
   means no. With the whole screen shared, it never types into a terminal or
   into a launcher that runs what is typed (Run, Start search, File Explorer).
 - **Say a task:** hold **Ctrl+Space**, talk, let go. The popover shows what the
-  brain heard and what it does, with the same mode and app.
+  brain heard and what it does, with the same mode and app. Only use your
+  voice? Turn off **Hold Ctrl+Space to talk** in the tray menu and say
+  "Hey glide" instead.
 - **Hands-free:** turn on **Listen for "Hey glide"** in the tray menu, pick
   **Drive** once (glide keeps the mode and app of your last task), and say "Hey glide, open
   Notepad". Windows' own speech engine

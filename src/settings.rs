@@ -25,6 +25,8 @@ pub struct Settings {
     pub app: Option<String>,
     /// glide's replies are not said aloud (`replies=silent`).
     pub silent_replies: bool,
+    /// Hold-to-talk (Ctrl+Space) is turned off (`talk_key=off`).
+    pub talk_key_off: bool,
 }
 
 impl Settings {
@@ -43,6 +45,7 @@ impl Settings {
                 Some(("mode", value)) => settings.mode = non_empty(value),
                 Some(("app", value)) => settings.app = non_empty(value),
                 Some(("replies", value)) => settings.silent_replies = value.trim() == "silent",
+                Some(("talk_key", value)) => settings.talk_key_off = value.trim() == "off",
                 _ => {}
             }
         }
@@ -72,6 +75,9 @@ impl Settings {
         }
         if self.silent_replies {
             text.push_str("replies=silent\n");
+        }
+        if self.talk_key_off {
+            text.push_str("talk_key=off\n");
         }
         text
     }
@@ -218,6 +224,7 @@ mod tests {
             mode: Some("drive".into()),
             app: Some("notepad".into()),
             silent_replies: true,
+            talk_key_off: true,
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);
