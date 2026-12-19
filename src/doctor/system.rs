@@ -17,7 +17,7 @@ use crate::brain::announced_port;
 use crate::model::{FreefallConfig, has_key_in_environment};
 use crate::run_brain::{announce_file, find_python, python_candidates};
 use crate::settings::{Settings, settings_file};
-use crate::tray::state::TrayState;
+use crate::tray::state::{TalkKeyHold, TrayState};
 
 const SYSTEM_ENVIRONMENT: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
 const CONSENT_STORE: &str =
@@ -198,6 +198,10 @@ fn tray_running() -> bool {
 /// Who has Ctrl+Space: what the running tray wrote down, or, with no tray,
 /// whether doctor can take the keys.
 fn talk_key_state(tray_running: bool, tray: Option<&TrayState>) -> TalkKey {
+    // Turned off by the user: whether another app has it does not matter.
+    if !tray_running && Settings::load(&settings_file()).talk_key_off {
+        return TalkKey::Off;
+    }
     if !tray_running {
         return if talk_key_free() {
             TalkKey::Free
@@ -205,9 +209,10 @@ fn talk_key_state(tray_running: bool, tray: Option<&TrayState>) -> TalkKey {
             TalkKey::Taken
         };
     }
-    match tray.map(|tray| tray.talk_key_held) {
-        Some(true) => TalkKey::HeldByGlide,
-        Some(false) => TalkKey::Taken,
+    match tray.map(|tray| tray.talk_key) {
+        Some(TalkKeyHold::Held) => TalkKey::HeldByGlide,
+        Some(TalkKeyHold::Taken) => TalkKey::Taken,
+        Some(TalkKeyHold::Off) => TalkKey::Off,
         None => TalkKey::Unknown,
     }
 }

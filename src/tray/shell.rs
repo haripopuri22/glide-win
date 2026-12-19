@@ -8,7 +8,7 @@
 //! Windows call runs: a call to the shell can dispatch messages to this
 //! window, which read the state again.
 
-use super::state::TrayState;
+use super::state::{TalkKeyHold, TrayState};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
@@ -61,6 +61,7 @@ const MENU_AGENTS: usize = 4;
 const MENU_OPEN_AGENTS_LOG: usize = 5;
 const MENU_HANDS_FREE: usize = 6;
 const MENU_REPLIES: usize = 7;
+const MENU_TALK_KEY: usize = 8;
 /// Hands-free hears an utterance only after the silence that ends it: what
 /// was said in a push to talk arrives just after the keys come up.
 const AFTER_PUSH_TO_TALK: Duration = Duration::from_secs(2);
@@ -94,6 +95,8 @@ struct Tray {
     hands_free_on: bool,
     /// glide's replies are said aloud.
     replies_on: bool,
+    /// Hold-to-talk (Ctrl+Space) is wanted; the tray may still not hold it.
+    talk_key_on: bool,
     /// Listening for it, once the brain is ready.
     hands_free: Option<Listening>,
 }
@@ -151,21 +154,8 @@ fn open() -> Result<(), String> {
     let models = run_brain::brain_models(None);
     let model = models.planner.as_deref().and_then(Model::find);
     let brain_result = start_brain_in_background(window, models);
-    let registered = talk_key::register(window);
-    TrayState {
-        talk_key_held: registered.is_ok(),
-        keys: crate::doctor::tracked_names()
-            .into_iter()
-            .filter(|name| crate::model::has_key_in_environment(name))
-            .map(str::to_string)
-            .collect(),
-    }
-    .write();
-    let talk_line = match registered {
-        Ok(()) => format!("Hold {KEYS} to talk"),
-        Err(why) => why,
-    };
     let settings = Settings::load(&settings_file());
+    let talk_line = take_talk_key(window, !settings.talk_key_off);
     speaker::set_on(!settings.silent_replies);
     TRAY.with_borrow_mut(|tray| {
         *tray = Some(Tray {
@@ -182,6 +172,7 @@ fn open() -> Result<(), String> {
             agents_note: None,
             hands_free_on: settings.hands_free,
             replies_on: !settings.silent_replies,
+            talk_key_on: !settings.talk_key_off,
             hands_free: None,
         })
     });
@@ -441,6 +432,52 @@ fn stop_hands_free() {
     drop(stopped);
 }
 
+/// Take Ctrl+Space for hold-to-talk, or give it back, and tell `glide
+/// doctor` which. The line the tray menu shows for it.
+fn take_talk_key(window: HWND, on: bool) -> String {
+    let (hold, line) = if on {
+        match talk_key::register(window) {
+            Ok(()) => (TalkKeyHold::Held, format!("Hold {KEYS} to talk")),
+            Err(why) => (TalkKeyHold::Taken, why),
+        }
+    } else {
+        talk_key::unregister(window);
+        (
+            TalkKeyHold::Off,
+            format!("{KEYS} is off: say \"Hey glide\", or type"),
+        )
+    };
+    TrayState {
+        talk_key: hold,
+        keys: crate::doctor::tracked_names()
+            .into_iter()
+            .filter(|name| crate::model::has_key_in_environment(name))
+            .map(str::to_string)
+            .collect(),
+    }
+    .write();
+    line
+}
+
+/// Turn hold-to-talk on or off, and save the choice. Off gives Ctrl+Space
+/// back to other apps; hands-free and typing still work.
+fn toggle_talk_key(window: HWND) {
+    if talk_key::is_held() {
+        talk_ended(talk_key::finish(window));
+    }
+    let Some(on) = with_tray(|tray| {
+        tray.talk_key_on = !tray.talk_key_on;
+        tray.talk_key_on
+    }) else {
+        return;
+    };
+    let line = take_talk_key(window, on);
+    with_tray(|tray| tray.talk_line = line);
+    if let Err(e) = Settings::update(&settings_file(), |s| s.talk_key_off = !on) {
+        show_error(&format!("glide could not save this choice: {e}"));
+    }
+}
+
 /// Say glide's replies aloud, or stop, and save the choice.
 fn toggle_replies() {
     let Some(on) = with_tray(|tray| {
@@ -651,7 +688,7 @@ fn is_taskbar_created(message: u32) -> bool {
 fn show_menu(window: HWND) {
     let Some((
         (status_line, current, starting, talk_line),
-        (agents_on, agents_line, hands_free_on, replies_on),
+        (agents_on, agents_line, hands_free_on, replies_on, talk_key_on),
     )) = with_tray(|tray| {
         let starting = tray.status == BrainStatus::Starting;
         let agents_line = if tray.agents.is_some() {
@@ -673,6 +710,7 @@ fn show_menu(window: HWND) {
                 agents_line,
                 tray.hands_free_on,
                 tray.replies_on,
+                tray.talk_key_on,
             ),
         )
     })
@@ -733,6 +771,17 @@ fn show_menu(window: HWND) {
             MENU_HANDS_FREE,
             w!("Listen for \"Hey glide\" (on this PC)"),
         );
+        let talk_key_flags = if talk_key_on {
+            MF_STRING | MF_CHECKED
+        } else {
+            MF_STRING
+        };
+        let _ = AppendMenuW(
+            menu,
+            talk_key_flags,
+            MENU_TALK_KEY,
+            w!("Hold Ctrl+Space to talk"),
+        );
         let replies_flags = if replies_on {
             MF_STRING | MF_CHECKED
         } else {
@@ -788,6 +837,7 @@ fn show_menu(window: HWND) {
         MENU_AGENTS => toggle_agents(),
         MENU_HANDS_FREE => toggle_hands_free(),
         MENU_REPLIES => toggle_replies(),
+        MENU_TALK_KEY => toggle_talk_key(window),
         MENU_OPEN_AGENTS_LOG => open_file(agents::log_file()),
         id if (MENU_FIRST_MODEL..MENU_FIRST_MODEL + MODELS.len()).contains(&id) => {
             switch_model(&MODELS[id - MENU_FIRST_MODEL]);

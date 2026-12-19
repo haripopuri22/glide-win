@@ -118,7 +118,9 @@ folder.
 
 **Talk: hold Ctrl+Space** from any app, and let go when you are done. The
 popover shows what the brain heard and what it does. Or left-click the icon
-and type. If another app already uses Ctrl+Space, the tray menu says so.
+and type. If another app already uses Ctrl+Space, the tray menu says so. To
+give Ctrl+Space back, turn off **Hold Ctrl+Space to talk** in the tray menu
+(saved as `talk_key=off`); hands-free and typing still work.
 
 **Hands-free: say "Hey glide".** Right-click the icon and turn on **Listen
 for "Hey glide" (on this PC)**. Then say, in one breath or with a short pause,

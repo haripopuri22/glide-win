@@ -78,6 +78,8 @@ pub enum TalkKey {
     /// Another app has them: glide's tray could not take them, or, with no
     /// tray running, doctor could not.
     Taken,
+    /// The user turned hold-to-talk off in the tray menu.
+    Off,
     /// The running tray did not say.
     Unknown,
 }
@@ -333,6 +335,9 @@ fn talk_key(facts: &Facts) -> Check {
             "free Ctrl+Space in that app (keyboard or input-method switchers often take it), \
              then quit glide and start it again",
         ),
+        TalkKey::Off => {
+            Check::ok("talk key: Ctrl+Space is off (tray menu: Hold Ctrl+Space to talk)")
+        }
         TalkKey::Unknown => Check::warn(
             "talk key: cannot tell whether glide got Ctrl+Space",
             "quit glide from its tray menu and start it again",
@@ -574,7 +579,7 @@ mod tests {
     #[test]
     fn the_running_trays_record_decides_where_a_key_is_its_own() {
         let tray = TrayState {
-            talk_key_held: true,
+            talk_key: crate::tray::state::TalkKeyHold::Held,
             keys: vec!["OPENAI_API_KEY".into()],
         };
         let sees = |place, name| as_the_tray_sees(place, name, Some(&tray));
