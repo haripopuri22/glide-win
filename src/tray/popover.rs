@@ -592,7 +592,11 @@ extern "system" fn window_procedure(
                 ID_STOP => stop_task(),
                 // Enter in the task box arrives as IDOK.
                 id if id == IDOK.0 => run_task(),
-                id if id == IDCANCEL.0 => hide(window),
+                // Esc hides the popover and quiets glide.
+                id if id == IDCANCEL.0 => {
+                    crate::voice::speaker::hush();
+                    hide(window);
+                }
                 _ => {}
             }
             LRESULT(0)
@@ -689,6 +693,9 @@ fn start_request(
     };
     if earlier == Earlier::Clear {
         with_popover(|p| p.output.clear());
+        // A new request quiets the last one's replies; one from the line
+        // lets the answer before it finish.
+        crate::voice::speaker::hush();
     }
     // The brain serves other agents only while one session is connected:
     // theirs waits until this task ends.
@@ -871,9 +878,18 @@ fn take_task_events() {
                     }
                 });
                 // Once the user stopped it, its last lines are not said.
-                let stopped = with_popover(|p| p.stop_pressed).unwrap_or(true);
+                let (stopped, rehearsed) = with_popover(|p| {
+                    let rehearsed = p.watching.as_ref().is_some_and(Watching::is_rehearsed);
+                    (p.stop_pressed, rehearsed)
+                })
+                .unwrap_or((true, false));
                 if let (Some(reply), false) = (super::task::reply_in(&line), stopped) {
-                    crate::voice::speaker::say(reply);
+                    // Nothing a dry run says it did really happened.
+                    if rehearsed {
+                        crate::voice::speaker::say(&format!("Dry run. {reply}"));
+                    } else {
+                        crate::voice::speaker::say(reply);
+                    }
                 }
                 show_output(&line);
             }

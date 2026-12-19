@@ -98,6 +98,11 @@ impl Watching {
         }
     }
 
+    /// Whether the task is a dry run.
+    pub fn is_rehearsed(&self) -> bool {
+        self.rehearsed
+    }
+
     /// A spoken task: the request is what the brain heard.
     pub fn spoken() -> Self {
         Self::default()

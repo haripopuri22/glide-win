@@ -138,8 +138,9 @@ by saying "Hey glide". Turn listening off, or pick Dry run, when that matters.
 **Replies, aloud.** What the brain says to you (an answer in Guide, a word
 along the way) is said in Windows' own voice, on your PC, and shown in the
 popover. While glide speaks, and for two seconds after, hands-free sets aside
-what the microphone hears, which is most likely glide. Stop the task to stop
-it speaking. Turn it off with **Say glide's replies aloud** in the tray menu
+what the microphone hears, which is most likely glide. A dry run's replies
+begin with "Dry run": nothing they say was done. **Stop**, **Esc** in the
+popover, or a new task quiets glide. Turn it off with **Say glide's replies aloud** in the tray menu
 (saved as `replies=silent`).
 
 **Four modes.** Pick one in the popover.
