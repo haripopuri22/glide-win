@@ -30,6 +30,7 @@ use windows::core::{HSTRING, PCWSTR, w};
 use super::status::BrainStatus;
 use super::task::{OutputLog, TaskMode, TaskRequest};
 use super::task_process::{TaskEvent, TaskProcess};
+use crate::settings::{Settings, settings_file};
 
 /// A task process has printed or ended.
 const WM_TASK: u32 = WM_APP + 10;
@@ -249,7 +250,9 @@ fn create(brain: BrainStatus) -> windows::core::Result<Popover> {
                 Some(LPARAM(name.as_ptr() as isize)),
             );
         }
-        SendMessageW(mode_box, CB_SETCURSEL, Some(WPARAM(0)), None);
+        let mode = saved_mode();
+        let place = TaskMode::ALL.iter().position(|m| *m == mode).unwrap_or(0);
+        SendMessageW(mode_box, CB_SETCURSEL, Some(WPARAM(place)), None);
         let label_x = MARGIN + mode_width + 10;
         let label_width = 112;
         child(
@@ -269,7 +272,12 @@ fn create(brain: BrainStatus) -> windows::core::Result<Popover> {
             (app_x, MARGIN + 32, MARGIN + inner - app_x, 24),
             ID_APP,
         )?;
-        let note_text = HSTRING::from(TaskMode::DryRun.note());
+        // The app goes with the mode: Background needs one, and Drive
+        // named one stays inside it.
+        if let Some(app) = Settings::load(&settings_file()).app {
+            let _ = SetWindowTextW(app_box, &HSTRING::from(app));
+        }
+        let note_text = HSTRING::from(mode.note());
         let note = child(
             window,
             w!("STATIC"),
@@ -381,7 +389,7 @@ extern "system" fn window_procedure(
         WM_COMMAND => {
             let notification = ((wparam.0 >> 16) & 0xFFFF) as u32;
             match (wparam.0 & 0xFFFF) as i32 {
-                ID_MODE if notification == CBN_SELCHANGE => show_mode_note(),
+                ID_MODE if notification == CBN_SELCHANGE => mode_picked(),
                 ID_RUN => run_task(),
                 ID_STOP => stop_task(),
                 // Enter in the task box arrives as IDOK.
@@ -446,6 +454,8 @@ fn start_request(
         let allowed = super::shell::drive_allowed(window);
         with_popover(|p| p.asking = false);
         if !allowed {
+            // Not kept for the next run, or the next spoken task, either.
+            back_to_dry_run();
             show_output(DRIVE_DECLINED);
             return false;
         }
@@ -466,6 +476,7 @@ fn start_request(
     });
     match started {
         Ok((task, echo)) => {
+            keep_task_choice(mode, &app);
             with_popover(|p| p.task = Some(task));
             show_output(&echo);
             set_running(true);
@@ -483,7 +494,8 @@ fn start_request(
     }
 }
 
-const DRIVE_DECLINED: &str = "Drive is off: you said no. Pick it again to be asked again.";
+const DRIVE_DECLINED: &str =
+    "Drive is off: you said no, so Dry run is picked. Pick Drive again to be asked again.";
 
 fn selected_mode(mode_box: HWND) -> TaskMode {
     // SAFETY: our own combo box.
@@ -494,13 +506,57 @@ fn selected_mode(mode_box: HWND) -> TaskMode {
         .unwrap_or(TaskMode::DryRun)
 }
 
-fn show_mode_note() {
-    let Some((mode_box, note)) = with_popover(|p| (p.mode_box, p.note)) else {
+/// The mode picked last time, kept between runs: Dry run until one is.
+fn saved_mode() -> TaskMode {
+    Settings::load(&settings_file())
+        .mode
+        .and_then(|flag| TaskMode::from_flag(&flag))
+        .unwrap_or(TaskMode::DryRun)
+}
+
+/// A mode was picked: say what it does. It is kept once a task runs in
+/// it, so Drive is never kept before it is allowed.
+fn mode_picked() {
+    if let Some(mode_box) = with_popover(|p| p.mode_box) {
+        show_mode_note(selected_mode(mode_box));
+    }
+}
+
+fn show_mode_note(mode: TaskMode) {
+    let Some(note) = with_popover(|p| p.note) else {
         return;
     };
-    let text = HSTRING::from(selected_mode(mode_box).note());
+    let text = HSTRING::from(mode.note());
     // SAFETY: our own static control.
     let _ = unsafe { SetWindowTextW(note, &text) };
+}
+
+/// Drive was declined: pick Dry run, and keep it, so the next spoken task
+/// does not ask again.
+fn back_to_dry_run() {
+    let Some(mode_box) = with_popover(|p| p.mode_box) else {
+        return;
+    };
+    // SAFETY: our own combo box; Dry run is the first item.
+    unsafe { SendMessageW(mode_box, CB_SETCURSEL, Some(WPARAM(0)), None) };
+    show_mode_note(TaskMode::DryRun);
+    keep(|s| s.mode = Some(TaskMode::DryRun.flag().to_string()));
+}
+
+/// A task started: keep its mode and app for the next run, so a spoken
+/// task ("Hey glide, ...") runs the same way with no click first.
+fn keep_task_choice(mode: TaskMode, app: &str) {
+    let app = app.trim();
+    keep(|s| {
+        s.mode = Some(mode.flag().to_string());
+        s.app = (!app.is_empty()).then(|| app.to_string());
+    });
+}
+
+fn keep(change: impl FnOnce(&mut Settings)) {
+    if let Err(e) = Settings::update(&settings_file(), change) {
+        show_output(&format!("glide could not keep this for next time: {e}"));
+    }
 }
 
 fn start_task(

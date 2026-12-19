@@ -46,8 +46,13 @@ impl TaskMode {
         }
     }
 
+    /// The mode of a Freefall `--mode` value.
+    pub fn from_flag(flag: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.flag() == flag)
+    }
+
     /// The Freefall client's `--mode` value.
-    fn flag(self) -> &'static str {
+    pub fn flag(self) -> &'static str {
         match self {
             TaskMode::DryRun => "dry-run",
             TaskMode::Guide => "guide",
@@ -188,6 +193,14 @@ impl OutputLog {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_mode_reads_back_from_its_flag() {
+        for mode in TaskMode::ALL {
+            assert_eq!(TaskMode::from_flag(mode.flag()), Some(mode));
+        }
+        assert_eq!(TaskMode::from_flag("anything"), None);
+    }
+
     use super::*;
 
     #[test]

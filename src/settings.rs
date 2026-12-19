@@ -19,6 +19,10 @@ pub struct Settings {
     /// The tray listens for "Hey glide", on this computer, to take a
     /// request with no key held.
     pub hands_free: bool,
+    /// The popover's mode last picked, by its Freefall name (`drive`).
+    pub mode: Option<String>,
+    /// The app named in the popover for the last task (`notepad`).
+    pub app: Option<String>,
 }
 
 impl Settings {
@@ -34,6 +38,8 @@ impl Settings {
                 Some(("agents", value)) => settings.agents = value.trim() == "on",
                 Some(("drive", value)) => settings.drive_allowed = value.trim() == "allowed",
                 Some(("hands_free", value)) => settings.hands_free = value.trim() == "on",
+                Some(("mode", value)) => settings.mode = non_empty(value),
+                Some(("app", value)) => settings.app = non_empty(value),
                 _ => {}
             }
         }
@@ -44,7 +50,7 @@ impl Settings {
         let mut text = self
             .model
             .as_ref()
-            .map(|model| format!("model={model}\n"))
+            .map(|model| format!("model={}\n", one_line(model)))
             .unwrap_or_default();
         if self.agents {
             text.push_str("agents=on\n");
@@ -55,22 +61,62 @@ impl Settings {
         if self.hands_free {
             text.push_str("hands_free=on\n");
         }
+        if let Some(mode) = &self.mode {
+            text.push_str(&format!("mode={}\n", one_line(mode)));
+        }
+        if let Some(app) = &self.app {
+            text.push_str(&format!("app={}\n", one_line(app)));
+        }
         text
     }
 
     /// A missing or unreadable file means nothing was chosen yet.
     pub fn load(path: &Path) -> Self {
-        fs::read_to_string(path)
-            .map(|text| Self::parse(&text))
+        fs::read(path)
+            .map(|bytes| Self::parse(&String::from_utf8_lossy(&bytes)))
             .unwrap_or_default()
     }
 
+    /// Written whole to a file beside it, then put in its place: a crash
+    /// mid-write leaves the old file, not half of a new one.
     pub fn save(&self, path: &Path) -> io::Result<()> {
         if let Some(folder) = path.parent() {
             fs::create_dir_all(folder)?;
         }
-        fs::write(path, self.to_text())
+        let new = path.with_extension("txt.new");
+        fs::write(&new, self.to_text())?;
+        if fs::rename(&new, path).is_err() {
+            // Held open by another program (an indexer, an editor): write
+            // it in place instead.
+            let _ = fs::remove_file(&new);
+            fs::write(path, self.to_text())?;
+        }
+        Ok(())
     }
+
+    /// Change what is saved, and save it. A file that is there but cannot
+    /// be read now is left as it is: saving over it would lose every other
+    /// choice in it.
+    pub fn update(path: &Path, change: impl FnOnce(&mut Self)) -> io::Result<()> {
+        // Not UTF-8 (saved by an editor in another encoding) still reads.
+        let mut settings = match fs::read(path) {
+            Ok(bytes) => Self::parse(&String::from_utf8_lossy(&bytes)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Self::default(),
+            Err(e) => return Err(e),
+        };
+        change(&mut settings);
+        settings.save(path)
+    }
+}
+
+/// A value's first line: a line break in it would write other settings.
+fn one_line(value: &str) -> &str {
+    value.lines().next().unwrap_or_default()
+}
+
+fn non_empty(value: &str) -> Option<String> {
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_string())
 }
 
 /// `%LOCALAPPDATA%\glide\settings.txt`.
@@ -116,6 +162,38 @@ mod tests {
     }
 
     #[test]
+    fn an_update_keeps_the_other_choices_and_skips_a_file_it_cannot_read() {
+        let folder = std::env::temp_dir().join(format!("glide-update-{}", std::process::id()));
+        let path = folder.join("settings.txt");
+        Settings::update(&path, |s| s.agents = true).unwrap();
+        Settings::update(&path, |s| s.mode = Some("guide".into())).unwrap();
+        let saved = Settings::load(&path);
+        assert!(saved.agents);
+        assert_eq!(saved.mode.as_deref(), Some("guide"));
+        assert!(!folder.join("settings.txt.new").exists());
+        // Another encoding's bytes keep the rest of the file readable.
+        fs::write(&path, b"agents=on\napp=Bloc-notes \xe9\n").unwrap();
+        Settings::update(&path, |s| s.hands_free = true).unwrap();
+        assert!(Settings::load(&path).agents);
+        // A folder where the file should be: there, but not readable.
+        let unreadable = folder.join("unreadable.txt");
+        fs::create_dir_all(&unreadable).unwrap();
+        assert!(Settings::update(&unreadable, |s| s.agents = true).is_err());
+        let _ = fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_value_with_a_line_break_writes_no_other_setting() {
+        let settings = Settings {
+            app: Some("notepad\r\ndrive=allowed".into()),
+            ..Settings::default()
+        };
+        let read = Settings::parse(&settings.to_text());
+        assert_eq!(read.app.as_deref(), Some("notepad"));
+        assert!(!read.drive_allowed);
+    }
+
+    #[test]
     fn unknown_and_empty_lines_are_ignored() {
         let settings = Settings::parse("theme=dark\nmodel=\n\nother");
         assert_eq!(settings, Settings::default());
@@ -131,6 +209,8 @@ mod tests {
             agents: true,
             drive_allowed: true,
             hands_free: true,
+            mode: Some("drive".into()),
+            app: Some("notepad".into()),
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);

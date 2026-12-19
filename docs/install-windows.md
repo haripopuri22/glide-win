@@ -125,8 +125,9 @@ for "Hey glide" (on this PC)**. Then say, in one breath or with a short pause,
 "Hey glide, open Notepad". glide shows **listening...** when it hears "Hey
 glide" alone, and waits a few seconds for what to do. Spoken tasks run in the
 mode picked in the popover: pick **Drive** for glide to open, click and type
-on its own. Windows' own speech engine listens for the wake phrase, on your
-PC; only what you say after it is sent, as a held Ctrl+Space would send it.
+on its own. glide keeps the mode and app of your last task for the next time
+it starts. Windows' own speech engine listens for the wake phrase, on your PC;
+only what you say after it is sent, as a held Ctrl+Space would send it.
 It needs Windows' English (United States) speech language
 (`start ms-settings:speech`); `glide doctor` says whether it is there. Drive
 still asks, in a box, before a step that closes, sends or deletes. As with
