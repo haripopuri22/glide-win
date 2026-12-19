@@ -17,9 +17,9 @@ use std::time::{Duration, Instant};
 use windows::Win32::Media::Audio::WAVEFORMATEX;
 use windows::Win32::Media::Speech::{
     ISpRecoContext, ISpRecoGrammar, ISpRecoResult, ISpRecognizer, ISpStream, SPAO_RETAIN_AUDIO,
-    SPEI_END_SR_STREAM, SPEI_RECOGNITION, SPEI_RESERVED1, SPEI_RESERVED2, SPEVENT,
-    SPFM_OPEN_READONLY, SPLO_STATIC, SPRS_ACTIVE, SPRS_INACTIVE, SPRST_ACTIVE, SPRST_INACTIVE,
-    SpInprocRecognizer, SpMMAudioIn, SpStream,
+    SPEI_END_SR_STREAM, SPEI_FALSE_RECOGNITION, SPEI_PHRASE_START, SPEI_RECOGNITION,
+    SPEI_RESERVED1, SPEI_RESERVED2, SPEVENT, SPFM_OPEN_READONLY, SPLO_STATIC, SPRS_ACTIVE,
+    SPRS_INACTIVE, SPRST_ACTIVE, SPRST_INACTIVE, SpInprocRecognizer, SpMMAudioIn, SpStream,
 };
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree};
 use windows::core::{HSTRING, IUnknown, Interface, PWSTR};
@@ -41,6 +41,8 @@ pub enum Event {
     Request(Vec<u8>),
     /// "Hey glide" alone: the request may follow.
     Woke,
+    /// The wait after "Hey glide" alone ran out with no request.
+    NoRequest,
     /// The input ended (a WAV file read to its end).
     Ended,
 }
@@ -49,6 +51,8 @@ pub enum Event {
 pub struct HandsFree {
     listener: Listener,
     wake: Wake,
+    /// When the speech now being heard began, until its result comes.
+    speaking_since: Option<Instant>,
 }
 
 impl HandsFree {
@@ -66,31 +70,63 @@ impl HandsFree {
         Self {
             listener,
             wake: Wake::default(),
+            speaking_since: None,
         }
     }
 
     /// The next thing to act on, waiting up to `wait`; None when nothing
     /// was heard for glide in that time.
     pub fn next(&mut self, wait: Duration) -> Result<Option<Event>, String> {
-        let heard = self.listener.next(wait)?;
-        let now = Instant::now();
-        let event = match heard {
+        let was_awaiting = self.listener.dictating;
+        let event = match self.listener.next(wait)? {
+            Some(Recognized::SpeechStarted) => {
+                self.speaking_since = Some(Instant::now());
+                None
+            }
+            Some(Recognized::Unrecognized) => {
+                self.speaking_since = None;
+                None
+            }
+            Some(Recognized::Utterance { heard, pcm }) => {
+                // Judged by when it was said: a request begun in the wait
+                // counts, however long it takes to say.
+                let said = self.speaking_since.take().unwrap_or_else(Instant::now);
+                match self.wake.heard(&heard, said) {
+                    Next::Send => Some(Event::Request(pcm)),
+                    Next::AwaitRequest => Some(Event::Woke),
+                    Next::Ignore => None,
+                }
+            }
             Some(Recognized::Ended) => Some(Event::Ended),
-            Some(Recognized::Utterance { heard, pcm }) => match self.wake.heard(&heard, now) {
-                Next::Send => Some(Event::Request(pcm)),
-                Next::AwaitRequest => Some(Event::Woke),
-                Next::Ignore => None,
-            },
             None => None,
         };
-        self.listener.hear_anything(self.wake.is_awaiting(now))?;
-        Ok(event)
+        let awaiting = self.is_awaiting();
+        if let Err(e) = self.listener.hear_anything(awaiting) {
+            // Tried again on the next call; what was heard is not lost.
+            eprintln!("hands-free: {e}");
+        }
+        Ok(event.or_else(|| (was_awaiting && !awaiting).then_some(Event::NoRequest)))
+    }
+
+    /// A request may still come: the wait is on, or speech begun in it
+    /// is still being said.
+    fn is_awaiting(&self) -> bool {
+        let since = self.speaking_since.unwrap_or_else(Instant::now);
+        self.wake.is_awaiting(since)
     }
 }
 
-/// What the engine gave: one utterance, or the end of its input.
+/// What the engine gave.
 enum Recognized {
-    Utterance { heard: Heard, pcm: Vec<u8> },
+    /// Someone began speaking.
+    SpeechStarted,
+    /// The speech ended in nothing the engine could make out.
+    Unrecognized,
+    Utterance {
+        heard: Heard,
+        pcm: Vec<u8>,
+    },
+    /// The end of the input.
     Ended,
 }
 
@@ -135,11 +171,16 @@ impl Listener {
             let context = recognizer
                 .CreateRecoContext()
                 .map_err(|e| failed("start Windows speech recognition", &e))?;
-            set_end_silence(&recognizer)?;
+            set_end_silence(&recognizer);
             context
                 .SetAudioOptions(SPAO_RETAIN_AUDIO, std::ptr::null(), std::ptr::null())
                 .map_err(|e| failed("keep the audio", &e))?;
-            let interest = event_mask(&[SPEI_RECOGNITION.0, SPEI_END_SR_STREAM.0]);
+            let interest = event_mask(&[
+                SPEI_PHRASE_START.0,
+                SPEI_RECOGNITION.0,
+                SPEI_FALSE_RECOGNITION.0,
+                SPEI_END_SR_STREAM.0,
+            ]);
             context
                 .SetInterest(interest, interest)
                 .map_err(|e| failed("listen for results", &e))?;
@@ -226,8 +267,18 @@ impl Drop for Listener {
 /// for any other event, and for a result that could not be read.
 unsafe fn read(event: SPEVENT) -> Option<Recognized> {
     let id = event._bitfield & 0xFFFF;
+    if id == SPEI_PHRASE_START.0 {
+        return Some(Recognized::SpeechStarted);
+    }
     if id == SPEI_END_SR_STREAM.0 {
         return Some(Recognized::Ended);
+    }
+    if id == SPEI_FALSE_RECOGNITION.0 {
+        if event.lParam.0 != 0 {
+            // SAFETY: its lParam is a result too, ours to release.
+            drop(unsafe { ISpRecoResult::from_raw(event.lParam.0 as *mut c_void) });
+        }
+        return Some(Recognized::Unrecognized);
     }
     if id != SPEI_RECOGNITION.0 || event.lParam.0 == 0 {
         return None;
@@ -239,29 +290,28 @@ unsafe fn read(event: SPEVENT) -> Option<Recognized> {
         Ok(heard) => Some(heard),
         Err(e) => {
             eprintln!("hands-free: skipped an utterance: {e}");
-            None
+            Some(Recognized::Unrecognized)
         }
     }
 }
 
-unsafe fn set_end_silence(recognizer: &ISpRecognizer) -> Result<(), String> {
+/// Best effort: an engine that does not take it ends utterances at its own
+/// silence, which can cut a request said with a pause in two.
+unsafe fn set_end_silence(recognizer: &ISpRecognizer) {
     let silence = END_SILENCE.as_millis() as i32;
     for property in ["ResponseSpeed", "ComplexResponseSpeed"] {
         let name = HSTRING::from(property);
-        let mut now = 0;
-        // SAFETY: our own recognizer; `now` outlives the call.
+        let mut taken = 0;
+        // SAFETY: our own recognizer; `taken` outlives the call.
         let set = unsafe {
             recognizer
                 .SetPropertyNum(&name, silence)
-                .and_then(|()| recognizer.GetPropertyNum(&name, &mut now))
+                .and_then(|()| recognizer.GetPropertyNum(&name, &mut taken))
         };
-        if set.is_err() || now != silence {
-            return Err(format!(
-                "Windows speech recognition did not take its {property} setting"
-            ));
+        if set.is_err() || taken < silence {
+            eprintln!("hands-free: the speech engine kept its own {property} ({taken} ms)");
         }
     }
-    Ok(())
 }
 
 /// SAPI's SPFEI(): the events wanted, plus the two flag bits it checks.
@@ -358,11 +408,6 @@ unsafe fn audio(result: &ISpRecoResult) -> Result<Vec<u8>, String> {
             (*format).wBitsPerSample,
         );
         CoTaskMemFree(Some(format as *const c_void));
-        if channels != 1 || bits != 16 {
-            return Err(format!(
-                "the speech engine gave {channels}-channel {bits}-bit audio"
-            ));
-        }
         let mut pcm = Vec::new();
         let mut buffer = [0u8; 16 * 1024];
         loop {
@@ -377,8 +422,33 @@ unsafe fn audio(result: &ISpRecoResult) -> Result<Vec<u8>, String> {
             }
             pcm.extend_from_slice(&buffer[..read as usize]);
         }
-        Ok(resample(&pcm, rate, SAMPLE_RATE))
+        let mono = mono_16_bit(&pcm, channels, bits)?;
+        Ok(resample(&mono, rate, SAMPLE_RATE))
     }
+}
+
+/// PCM of 8 or 16 bits, of any channel count, as 16-bit mono: the
+/// channels' average.
+fn mono_16_bit(pcm: &[u8], channels: u16, bits: u16) -> Result<Vec<u8>, String> {
+    let sample = |bytes: &[u8]| -> i32 {
+        match bits {
+            8 => (i32::from(bytes[0]) - 128) << 8,
+            _ => i32::from(i16::from_le_bytes([bytes[0], bytes[1]])),
+        }
+    };
+    if !matches!(bits, 8 | 16) || channels == 0 {
+        return Err(format!(
+            "the speech engine gave {channels}-channel {bits}-bit audio"
+        ));
+    }
+    let frame = usize::from(channels) * usize::from(bits / 8);
+    Ok(pcm
+        .chunks_exact(frame)
+        .flat_map(|frame| {
+            let sum: i32 = frame.chunks_exact(usize::from(bits / 8)).map(sample).sum();
+            ((sum / i32::from(channels)) as i16).to_le_bytes()
+        })
+        .collect())
 }
 
 fn failed(what: &str, error: &windows::core::Error) -> String {
@@ -399,6 +469,25 @@ mod tests {
             assert!(xml.contains(&format!("<P>{phrase}</P>")), "{phrase}");
         }
         assert!(xml.contains("<O><WILDCARD/></O>"));
+    }
+
+    #[test]
+    fn audio_of_any_channels_and_8_or_16_bits_becomes_16_bit_mono() {
+        let samples = |pcm: Vec<u8>| -> Vec<i16> {
+            pcm.chunks_exact(2)
+                .map(|b| i16::from_le_bytes([b[0], b[1]]))
+                .collect()
+        };
+        let stereo: Vec<u8> = [100i16, 300, -50, -150]
+            .iter()
+            .flat_map(|s| s.to_le_bytes())
+            .collect();
+        assert_eq!(samples(mono_16_bit(&stereo, 2, 16).unwrap()), [200, -100]);
+        assert_eq!(
+            samples(mono_16_bit(&[128, 255, 0], 1, 8).unwrap()),
+            [0, 127 << 8, -128 << 8]
+        );
+        assert!(mono_16_bit(&[0; 6], 1, 24).is_err());
     }
 
     #[test]
@@ -452,6 +541,7 @@ mod tests {
         enum Got {
             Request(Duration),
             Woke,
+            NoRequest,
         }
 
         /// What hands-free made of `xml`, spoken.
@@ -476,6 +566,7 @@ mod tests {
                         )));
                     }
                     Some(Event::Woke) => got.push(Got::Woke),
+                    Some(Event::NoRequest) => got.push(Got::NoRequest),
                     Some(Event::Ended) => break,
                     None => {}
                 }
