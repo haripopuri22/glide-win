@@ -12,7 +12,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::thread::JoinHandle;
 use std::time::Duration;
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -45,7 +44,6 @@ pub enum Heard {
 
 pub struct Listening {
     stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
     heard: Receiver<Heard>,
 }
 
@@ -55,15 +53,11 @@ impl Listening {
         let stop = Arc::new(AtomicBool::new(false));
         let (send, heard) = channel();
         let window = window.0 as isize;
-        let thread = {
+        {
             let stop = Arc::clone(&stop);
-            std::thread::spawn(move || listen(&stop, &Post { send, window }))
-        };
-        Self {
-            stop,
-            thread: Some(thread),
-            heard,
+            std::thread::spawn(move || listen(&stop, &Post { send, window }));
         }
+        Self { stop, heard }
     }
 
     /// Everything heard since the last call.
@@ -73,17 +67,21 @@ impl Listening {
 }
 
 impl Drop for Listening {
-    /// Stops the thread; a recording it saved that no one took is deleted.
+    /// Tells the thread to stop, without waiting for it: starting the
+    /// engine can take seconds, and the tray must not hang meanwhile. A
+    /// recording it saved that no one took is deleted, here or by it.
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
         for heard in self.heard.try_iter() {
-            if let Heard::Request(wav) = heard {
-                let _ = std::fs::remove_file(wav);
-            }
+            forget(heard);
         }
+    }
+}
+
+/// A recording saved for a request no one will take.
+fn forget(heard: Heard) {
+    if let Heard::Request(wav) = heard {
+        let _ = std::fs::remove_file(wav);
     }
 }
 
@@ -95,7 +93,10 @@ struct Post {
 
 impl Post {
     fn heard(&self, heard: Heard) {
-        if self.send.send(heard).is_ok() {
+        if let Err(unsent) = self.send.send(heard) {
+            // Listening was stopped: no one takes it.
+            forget(unsent.0);
+        } else {
             // SAFETY: a message to the tray's own window; a closed window
             // only makes the post fail.
             let _ = unsafe {
