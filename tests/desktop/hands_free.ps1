@@ -23,7 +23,8 @@ $cases = @(
     @{ Name = "wake, pause, request"; Say = 'Hey glide. <break time="1500ms"/> Open Notepad.'; Heard = 'open notepad' },
     @{ Name = "near-sounding speech"; Say = 'Hey Clyde, are you coming tonight?'; Heard = $null }
 )
-# Without a request, how long to watch that none runs.
+# Without a request, how long to watch that none runs, once the tray
+# listens (when its brain is ready).
 $quietSeconds = 20
 
 $tray = Join-Path $Glide "glide-tray.exe"
@@ -34,6 +35,16 @@ if (Get-Process glide-tray -ErrorAction SilentlyContinue) { throw "a glide tray 
 # A folder of its own, removed at the end.
 $work = Join-Path $env:TEMP ("glide-hands-free-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory (Join-Path $work "data\glide") | Out-Null
+$brainLog = Join-Path $work "data\glide\logs\brain.log"
+
+# The tray listens once its brain is ready, which the brain's log says.
+function Wait-Brain([datetime]$deadline) {
+    while ((Get-Date) -lt $deadline) {
+        if ((Test-Path $brainLog) -and (Select-String -Path $brainLog -Pattern "brain listening on" -Quiet)) { return $true }
+        Start-Sleep -Seconds 1
+    }
+    $false
+}
 Set-Content -Encoding ascii (Join-Path $work "data\glide\settings.txt") "hands_free=on"
 $format = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo 16000, ([System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen), ([System.Speech.AudioFormat.AudioChannel]::Mono)
 $ssml = '<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="en-US">{0}<break time="1500ms"/></speak>'
@@ -92,6 +103,8 @@ function Read-PopoverText([int]$trayId) {
 function Invoke-Case($case) {
     $wav = Join-Path $work ("case-" + [guid]::NewGuid().ToString("N") + ".wav")
     Save-Speech $case.Say $wav
+    # This case's brain writes its own log.
+    Remove-Item $brainLog -ErrorAction SilentlyContinue
     $saved = @{ LOCALAPPDATA = $env:LOCALAPPDATA; GLIDE_HANDS_FREE_WAV = $env:GLIDE_HANDS_FREE_WAV }
     $env:LOCALAPPDATA = Join-Path $work "data"
     $env:GLIDE_HANDS_FREE_WAV = $wav
@@ -101,9 +114,12 @@ function Invoke-Case($case) {
         $env:GLIDE_HANDS_FREE_WAV = $saved.GLIDE_HANDS_FREE_WAV
     }
     try {
+        $text = ""
+        if (-not (Wait-Brain (Get-Date).AddSeconds($TimeoutSeconds))) {
+            return [pscustomobject]@{ Case = $case.Name; Passed = $false; Heard = "(the brain did not start)" }
+        }
         $waitFor = if ($case.Heard) { $TimeoutSeconds } else { $quietSeconds }
         $deadline = (Get-Date).AddSeconds($waitFor)
-        $text = ""
         while ((Get-Date) -lt $deadline) {
             Start-Sleep -Seconds 2
             $text = Read-PopoverText $process.Id

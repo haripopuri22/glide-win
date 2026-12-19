@@ -439,12 +439,21 @@ fn save_hands_free(on: bool) {
 }
 
 /// What hands-free listening heard: "Hey glide" alone, a request, or why
-/// it stopped (then it is off, saved, until turned on again).
+/// it stopped (then it is off until glide starts again or it is turned on
+/// again: the saved choice stays, as the cause may pass, a headset
+/// unplugged). While the talk keys are held, the push to talk is the
+/// request: what hands-free heard meanwhile is set aside.
 fn hands_free_heard() {
     let heard = with_tray(|tray| tray.hands_free.as_ref().map(Listening::take))
         .flatten()
         .unwrap_or_default();
     for heard in heard {
+        if talk_key::is_held() && !matches!(heard, hands_free::Heard::Failed(_)) {
+            if let hands_free::Heard::Request(wav) = heard {
+                let _ = std::fs::remove_file(wav);
+            }
+            continue;
+        }
         let Some(status) = with_tray(|tray| tray.status.clone()) else {
             return;
         };
@@ -470,8 +479,9 @@ fn hands_free_heard() {
             hands_free::Heard::Failed(why) => {
                 with_tray(|tray| tray.hands_free_on = false);
                 stop_hands_free();
-                save_hands_free(false);
-                show_error(&format!("glide stopped listening for \"Hey glide\": {why}"));
+                show_error(&format!(
+                    "glide stopped listening for \"Hey glide\": {why}. It listens again when glide starts, or when you turn it on in the menu."
+                ));
             }
         }
     }

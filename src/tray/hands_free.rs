@@ -120,11 +120,7 @@ fn listen(stop: &AtomicBool, post: &Post) {
                     Ok(Some(Event::NoRequest)) => post.heard(Heard::NoRequest),
                     Ok(Some(Event::Unheard(why))) => post.heard(Heard::Unheard(why)),
                     Ok(Some(Event::Ended)) if test_input.is_some() => break,
-                    Ok(Some(Event::Request(pcm))) => {
-                        if let Some(heard) = request(&pcm) {
-                            post.heard(heard);
-                        }
-                    }
+                    Ok(Some(Event::Request(pcm))) => post.heard(request(&pcm)),
                     Ok(Some(Event::Ended)) => {
                         post.heard(Heard::Failed("the microphone stopped".into()));
                         break;
@@ -145,15 +141,15 @@ fn listen(stop: &AtomicBool, post: &Post) {
     }
 }
 
-/// A request saved as a push to talk; None when too short to be speech.
-fn request(pcm: &[u8]) -> Option<Heard> {
+/// A request saved as a push to talk; too short to be speech, none.
+fn request(pcm: &[u8]) -> Heard {
     let mut recording = Recording::new();
     recording.push(pcm);
     if recording.duration() < SHORTEST_TALK {
-        return None;
+        return Heard::NoRequest;
     }
-    Some(match talk_key::save(&recording) {
+    match talk_key::save(&recording) {
         Ok(wav) => Heard::Request(wav),
         Err(e) => Heard::Failed(e),
-    })
+    }
 }
