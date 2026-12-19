@@ -31,6 +31,7 @@ use windows::core::{HSTRING, PCWSTR, w};
 use super::recent::{RecentTasks, Watching};
 use super::status::BrainStatus;
 use super::task::{OutputLog, TaskMode, TaskRequest};
+use super::task_log::TaskLog;
 use super::task_process::{TaskEvent, TaskProcess};
 use super::waiting::{Queued, Waiting};
 use crate::settings::{Settings, settings_file};
@@ -88,6 +89,8 @@ struct Popover {
     keys_down_since: Option<Instant>,
     /// Stop was pressed for the running task, even if it ended anyway.
     stop_pressed: bool,
+    /// The running task's entry in the tasks log.
+    log: Option<TaskLog>,
 }
 
 impl Popover {
@@ -509,6 +512,7 @@ fn create(brain: BrainStatus) -> windows::core::Result<Popover> {
             driving: false,
             keys_down_since: None,
             stop_pressed: false,
+            log: None,
         })
     }
 }
@@ -694,7 +698,15 @@ fn start_request(
     let started = request.and_then(|request| {
         let memory = with_popover(|p| p.recent.as_memory(Instant::now())).unwrap_or_default();
         let task = start_task(window, &request, &memory, sender)?;
-        with_popover(|p| p.watching = Some(request.watching()));
+        let log = TaskLog::start(
+            &TaskLog::file(),
+            &format!("{} {}", local_time(), request.echo()),
+            &crate::run_brain::log_file(),
+        );
+        with_popover(|p| {
+            p.watching = Some(request.watching());
+            p.log = Some(log);
+        });
         Ok((task, request.echo()))
     });
     match started {
@@ -842,7 +854,14 @@ fn take_task_events() {
     for event in events {
         match event {
             TaskEvent::Line(line) => {
-                with_popover(|p| p.watching.as_mut().map(|w| w.line(&line)));
+                with_popover(|p| {
+                    if let Some(watching) = p.watching.as_mut() {
+                        watching.line(&line);
+                    }
+                    if let Some(log) = p.log.as_mut() {
+                        log.line(&line);
+                    }
+                });
                 show_output(&line);
             }
             TaskEvent::Finished(code) => {
@@ -854,6 +873,7 @@ fn take_task_events() {
                     let _ = std::fs::remove_file(speech);
                 }
                 show_output(&finished_line(code));
+                log_end(code);
                 // Stop pressed as it ended on its own still stops the line.
                 let stop_pressed = with_popover(|p| std::mem::take(&mut p.stop_pressed));
                 run_waiting(code == Some(0) && stop_pressed != Some(true));
@@ -874,6 +894,28 @@ fn remember_task(succeeded: bool) {
         p.recent.remember(finished, Instant::now());
         Some(())
     });
+}
+
+/// The task's entry in the tasks log ends; for a task that failed, the
+/// popover says where to read why.
+fn log_end(code: Option<i32>) {
+    let failed = code != Some(0);
+    if let Some(Some(log)) = with_popover(|p| p.log.take()) {
+        log.finish(&finished_line(code), failed);
+        if failed {
+            show_output(&format!("(why, in full: {})", TaskLog::file().display()));
+        }
+    }
+}
+
+/// Now, as "2026-12-19 14:03:22".
+fn local_time() -> String {
+    // SAFETY: GetLocalTime only fills in the returned struct.
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
+    )
 }
 
 fn finished_line(code: Option<i32>) -> String {
