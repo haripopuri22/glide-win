@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Instant;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{DEFAULT_GUI_FONT, GetStockObject};
@@ -27,6 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
+use super::recent::{RecentTasks, Watching};
 use super::status::BrainStatus;
 use super::task::{OutputLog, TaskMode, TaskRequest};
 use super::task_process::{TaskEvent, TaskProcess};
@@ -64,6 +66,10 @@ struct Popover {
     speech: Option<PathBuf>,
     /// The Drive consent box is open: no other task may start meanwhile.
     asking: bool,
+    /// The running task's request and outcome, read from its output.
+    watching: Option<Watching>,
+    /// Earlier tasks, for the next one's follow-ups.
+    recent: RecentTasks,
 }
 
 thread_local! {
@@ -315,6 +321,8 @@ fn create(brain: BrainStatus) -> windows::core::Result<Popover> {
             output: OutputLog::new(OUTPUT_LINES),
             speech: None,
             asking: false,
+            watching: None,
+            recent: RecentTasks::default(),
         })
     }
 }
@@ -471,7 +479,9 @@ fn start_request(
         super::shell::pause_agents();
     }
     let started = request.and_then(|request| {
-        let task = start_task(window, &request, sender)?;
+        let memory = with_popover(|p| p.recent.as_memory(Instant::now())).unwrap_or_default();
+        let task = start_task(window, &request, &memory, sender)?;
+        with_popover(|p| p.watching = Some(request.watching()));
         Ok((task, request.echo()))
     });
     match started {
@@ -559,17 +569,24 @@ fn keep(change: impl FnOnce(&mut Settings)) {
     }
 }
 
+/// Start the task's `glide` process, with `memory` (the recent tasks) for
+/// it to give the brain.
 fn start_task(
     window: HWND,
     request: &TaskRequest,
+    memory: &str,
     sender: Sender<TaskEvent>,
 ) -> Result<TaskProcess, String> {
     let sender = Mutex::new(sender);
     let window_id = window.0 as isize;
+    let mut environment: Vec<(&str, &str)> = super::owner_environment();
+    if !memory.is_empty() {
+        environment.push((crate::session::MEMORY_ENV, memory));
+    }
     TaskProcess::start(
         &super::glide_exe(),
         &request.arguments(),
-        &super::owner_environment(),
+        &environment,
         move |event| {
             if let Ok(sender) = sender.lock() {
                 let _ = sender.send(event);
@@ -597,8 +614,12 @@ fn take_task_events() {
         with_popover(|p| p.events.try_iter().collect()).unwrap_or_default();
     for event in events {
         match event {
-            TaskEvent::Line(line) => show_output(&line),
+            TaskEvent::Line(line) => {
+                with_popover(|p| p.watching.as_mut().map(|w| w.line(&line)));
+                show_output(&line);
+            }
             TaskEvent::Finished(code) => {
+                remember_task(code == Some(0));
                 if let Some(Some(speech)) = with_popover(|p| {
                     p.task = None;
                     p.speech.take()
@@ -611,6 +632,15 @@ fn take_task_events() {
             }
         }
     }
+}
+
+/// The task that ended joins the recent ones, for the next task to see.
+fn remember_task(succeeded: bool) {
+    with_popover(|p| {
+        let finished = p.watching.take()?.finished(succeeded)?;
+        p.recent.remember(finished, Instant::now());
+        Some(())
+    });
 }
 
 fn finished_line(code: Option<i32>) -> String {

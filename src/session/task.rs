@@ -82,6 +82,31 @@ pub fn send_speech(
     ))
 }
 
+/// The user's recent tasks, from the tray, for the brain to know what a
+/// follow-up refers to (Freefall's `memory.set`).
+pub const MEMORY_ENV: &str = "GLIDE_MEMORY";
+/// The longest memory the brain accepts (Freefall's MAX_MEMORY_CHARS).
+const MEMORY_CHARS: usize = 2000;
+
+/// Give the brain the user's memory before the task: it is in the
+/// planner's prompt, fenced as untrusted, and never in its run log.
+pub fn send_memory(
+    connection: &mut impl Transport,
+    session: &str,
+    now: f64,
+    memory: &str,
+) -> Result<(), String> {
+    let memory: String = memory.chars().take(MEMORY_CHARS).collect();
+    let data = HashMap::from([("text", memory)]);
+    connection.send_text(encode(
+        "memory.set",
+        Some(session),
+        now,
+        FIRST_EVENT_ID + 1,
+        &data,
+    ))
+}
+
 /// What the user asked for.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Ask<'a> {
@@ -101,6 +126,12 @@ pub fn run_task<T: Transport>(
     budget: Duration,
     mut output: impl FnMut(String),
 ) -> Result<(), String> {
+    if let Some(memory) = std::env::var(MEMORY_ENV)
+        .ok()
+        .filter(|m| !m.trim().is_empty())
+    {
+        send_memory(connection, session, client.now(), &memory)?;
+    }
     match ask {
         Ask::Text(text) => client.send_text(text)?,
         Ask::Speech(pcm) => send_speech(connection, session, client.now(), pcm)?,
@@ -473,6 +504,22 @@ mod tests {
             lines.last().map(String::as_str),
             Some("the brain closed the session")
         );
+    }
+
+    #[test]
+    fn the_memory_goes_to_the_session_capped_at_what_the_brain_takes() {
+        let (_client, mut connection, mut brain) = session();
+        sent(&mut brain);
+        let long = "x".repeat(MEMORY_CHARS + 50);
+        send_memory(&mut connection, "s_1", 2.0, &long).unwrap();
+        let messages = sent(&mut brain);
+        let Some(Incoming::Text(memory)) = messages.last() else {
+            panic!("no memory: {messages:?}");
+        };
+        let memory: Value = serde_json::from_str(memory).unwrap();
+        assert_eq!(memory["type"], "memory.set");
+        assert_eq!(memory["session"], "s_1");
+        assert_eq!(memory["data"]["text"].as_str().unwrap().len(), MEMORY_CHARS);
     }
 
     #[test]

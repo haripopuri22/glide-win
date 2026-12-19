@@ -7,6 +7,7 @@ mod agents;
 mod hands_free;
 #[cfg(windows)]
 mod popover;
+pub mod recent;
 #[cfg(windows)]
 mod shell;
 pub mod state;
