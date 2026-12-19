@@ -75,6 +75,10 @@ bundled brain.
 - **Stop:** Esc twice stops everything; **Quit glide** stops the brain too.
 
 The brain's log is `%LOCALAPPDATA%\glide\logs\brain.log`; the menu opens it.
+Every task the tray runs is written to `%LOCALAPPDATA%\glide\logs\tasks.log`:
+what was asked, each line, how it ended, and for a task that failed, the
+brain's log from while it ran, which says why (a refused step, a denied
+click).
 
 From a terminal:
 

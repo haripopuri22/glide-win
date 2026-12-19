@@ -15,6 +15,7 @@ mod status;
 #[cfg(windows)]
 mod talk_key;
 pub mod task;
+pub mod task_log;
 pub mod task_process;
 pub mod waiting;
 

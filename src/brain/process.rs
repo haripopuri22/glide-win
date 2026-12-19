@@ -1,6 +1,6 @@
 use std::fmt;
 use std::fs::File;
-use std::io;
+use std::io::{self, Write};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
@@ -154,7 +154,13 @@ fn spawn(launch: &Launch, owner: Option<&OwnerToken>) -> Result<Child, StartErro
     if let Some(folder) = launch.log_file.parent() {
         std::fs::create_dir_all(folder).map_err(StartError::Log)?;
     }
-    let log = File::create(&launch.log_file).map_err(StartError::Log)?;
+    let mut log = File::create(&launch.log_file).map_err(StartError::Log)?;
+    // A first line of its own, so a reader of the log can tell it began
+    // again (the tray's task log does).
+    let started = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis());
+    writeln!(log, "glide: brain started ({started})").map_err(StartError::Log)?;
     let log_for_errors = log.try_clone().map_err(StartError::Log)?;
     let mut command = Command::new(&launch.program);
     command
