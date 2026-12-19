@@ -9,20 +9,20 @@
 #   powershell -NoProfile -File tests\desktop\wake_probe.ps1
 #
 # Synthetic voices only: how it hears a person is for a person to try.
-param([string]$Work = (Join-Path $env:TEMP "glide-wake-probe"))
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Speech
 
 # Kept in step with WAKE_PHRASES and DECOYS in src/voice/wake.rs.
-$wakePhrases = @("hey glide", "okay glide")
-$decoys = @("hey clyde", "hey slide", "hey guide", "okay guide", "hey guys", "hey ride", "the glide",
-    "a glide", "glider", "hey", "okay", "hey line", "hey light")
+$wakePhrases = @("hey glide")
+$decoys = @("okay glide", "hey clyde", "hey slide", "hey guide", "okay guide", "hey guys", "hey ride",
+    "the glide", "a glide", "glider", "hey", "okay", "hey line", "hey light")
 $leastConfidence = 0.5
 
 $ssml = '<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="en-US">{0}</speak>'
 $cases = @(
     @{ Name = "wake + request"; Wake = $true; Say = 'Hey glide, open Notepad.' },
-    @{ Name = "okay + request"; Wake = $true; Say = 'Okay glide, type hello world.' },
+    @{ Name = "wake + typing"; Wake = $true; Say = 'Hey glide, type hello world.' },
+    @{ Name = "hey, pause, glide"; Wake = $true; Say = 'Hey, <break time="250ms"/> glide, open Notepad.' },
     @{ Name = "wake, pause, request"; Wake = $true; Say = 'Hey glide. <break time="1200ms"/> Open Notepad.' },
     @{ Name = "pause in request"; Wake = $true; Say = 'Hey glide, open Notepad <break time="700ms"/> and type hello world.' },
     @{ Name = "no wake phrase"; Wake = $false; Say = 'Open Notepad and type hello world.' },
@@ -35,7 +35,9 @@ $cases = @(
     @{ Name = "okay, guide"; Wake = $false; Say = 'Okay, guide me through this.' }
 )
 
-New-Item -ItemType Directory -Force $Work | Out-Null
+# A folder of its own, removed at the end.
+$work = Join-Path $env:TEMP ("glide-wake-probe-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory $work | Out-Null
 $culture = [System.Globalization.CultureInfo]::GetCultureInfo("en-US")
 $format = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo 16000, ([System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen), ([System.Speech.AudioFormat.AudioChannel]::Mono)
 
@@ -43,9 +45,9 @@ function New-WakeEngine {
     $engine = New-Object System.Speech.Recognition.SpeechRecognitionEngine $culture
     $engine.EndSilenceTimeout = [TimeSpan]::FromMilliseconds(800)
     $engine.EndSilenceTimeoutAmbiguous = [TimeSpan]::FromMilliseconds(800)
-    $phrases = New-Object System.Speech.Recognition.Choices
-    $phrases.Add([string[]]($wakePhrases + $decoys))
     foreach ($more in $true, $false) {
+        $phrases = New-Object System.Speech.Recognition.Choices
+        $phrases.Add([string[]]($wakePhrases + $decoys))
         $builder = New-Object System.Speech.Recognition.GrammarBuilder
         $builder.Culture = $culture
         $builder.Append($phrases)
@@ -60,7 +62,7 @@ $wrong = 0
 foreach ($voice in ($tts.GetInstalledVoices() | ForEach-Object { $_.VoiceInfo.Name })) {
     $tts.SelectVoice($voice)
     foreach ($case in $cases) {
-        $wav = Join-Path $Work "case.wav"
+        $wav = Join-Path $work "case.wav"
         $tts.SetOutputToWaveFile($wav, $format)
         $tts.SpeakSsml(($ssml -f $case.Say))
         $tts.SetOutputToNull()
@@ -81,5 +83,5 @@ foreach ($voice in ($tts.GetInstalledVoices() | ForEach-Object { $_.VoiceInfo.Na
         "{0,-4} {1,-24} {2,-22} {3}" -f $(if ($ok) { "ok" } else { "MISS" }), $voice, $case.Name, ($(if ($heard) { $heard -join ' | ' } else { '(nothing)' }))
     }
 }
-Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 "$wrong wrong"
