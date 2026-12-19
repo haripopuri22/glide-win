@@ -34,8 +34,10 @@ const WAKE_GRAMMAR: u64 = 1;
 const DICTATION_GRAMMAR: u64 = 2;
 /// The grammar is English (United States): its phrases are English words.
 const ENGLISH_US: &str = "409";
-/// Speech longer than this with no result is taken to have ended.
-const LONGEST_UTTERANCE: Duration = Duration::from_secs(30);
+/// Speech longer than this with no result is taken to have ended. The
+/// engine gives every speech start a result or a false one; this is only
+/// for one it never gives, so a lost start holds the wait no longer.
+const LONGEST_UTTERANCE: Duration = Duration::from_secs(12);
 /// WAVEFORMATEX format tags of plain PCM.
 const PCM_FORMATS: [u16; 2] = [1, 0xFFFE];
 
