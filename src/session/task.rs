@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use freefall_client_core::media::{self, MediaKind};
-use freefall_client_core::protocol::{BrainEvent, encode, ev};
+use freefall_client_core::protocol::{BrainEvent, CommandResult, encode, ev};
 use freefall_client_core::transport::{Incoming, Transport};
 use freefall_client_core::{Client, Received};
 
@@ -389,6 +389,9 @@ struct Printed {
     last_finished: f64,
     with_log: bool,
     with_commands: bool,
+    /// Each result with its step's time. Only in a task, one request long:
+    /// a session's first step after an idle hour did not wait on the brain.
+    with_step_times: bool,
 }
 
 /// `GLIDE_TRACE=1` also prints each command the brain sent, before its result.
@@ -398,6 +401,7 @@ impl Printed {
     fn for_task() -> Self {
         Self {
             with_commands: std::env::var_os(TRACE_ENV).is_some(),
+            with_step_times: true,
             ..Self::default()
         }
     }
@@ -413,9 +417,7 @@ impl Printed {
         }
         for result in &client.results[self.results..] {
             let error = result.error.as_deref().unwrap_or_default();
-            let arrived = arrival(&client.received, &result.cmd_id).unwrap_or(self.last_finished);
-            let step = StepTime::of(arrived, result.at, self.last_finished);
-            self.last_finished = result.at;
+            let step = self.step_time(&client.received, result);
             output(format!("{} ok={} {error}{step}", result.cmd_id, result.ok));
         }
         for said in &client.said[self.said..] {
@@ -432,6 +434,16 @@ impl Printed {
         self.said = client.said.len();
         self.log = client.log.len();
         self.received = client.received.len();
+    }
+
+    /// The step that ended in `result`, as its line ends; empty outside a task.
+    fn step_time(&mut self, received: &[Received], result: &CommandResult) -> String {
+        let previous = std::mem::replace(&mut self.last_finished, result.at);
+        if !self.with_step_times {
+            return String::new();
+        }
+        let arrived = arrival(received, &result.cmd_id).unwrap_or(previous);
+        StepTime::of(arrived, result.at, previous).to_string()
     }
 }
 
@@ -568,6 +580,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(lines.iter().filter(|l| l.starts_with("c1 ok=")).count(), 1);
+        assert!(!lines.iter().any(|l| l.contains("(brain ")), "{lines:?}");
     }
 
     #[test]
