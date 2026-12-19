@@ -39,10 +39,6 @@ impl<T> Waiting<T> {
         Queued::Waiting(self.requests.len() - 1)
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.requests.is_empty()
-    }
-
     /// The task before ended: the next request if it succeeded.
     pub fn take_next(&mut self) -> Option<T> {
         self.requests.pop_front()

@@ -580,14 +580,7 @@ fn talk_check_release(window: HWND) {
     }
 }
 
-/// The talk keys came up: send what was said, then run any request held
-/// back while they were down.
 fn talk_ended(talked: Option<Result<Talked, String>>) {
-    send_talk(talked);
-    popover::run_held_back();
-}
-
-fn send_talk(talked: Option<Result<Talked, String>>) {
     let Some(talked) = talked else {
         return;
     };

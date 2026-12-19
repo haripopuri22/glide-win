@@ -75,8 +75,6 @@ struct Popover {
     waiting: Waiting<Said>,
     /// The running task drives the mouse and keyboard.
     driving: bool,
-    /// The next waiting request waits for the talk keys to come up.
-    held_back: bool,
 }
 
 thread_local! {
@@ -160,8 +158,7 @@ pub fn show_talk_ended(line: &str) {
 /// While a task runs, a spoken request waits its turn instead.
 pub fn run_spoken(brain: &BrainStatus, wav: &Path, note: Option<&'static str>) {
     show_quietly(brain);
-    // Behind a running task, or requests held back: in turn.
-    if with_popover(|p| p.task.is_some() || p.held_back).unwrap_or(false) {
+    if with_popover(|p| p.task.is_some()).unwrap_or(false) {
         wait_for_turn(Said {
             wav: wav.to_path_buf(),
             note,
@@ -226,15 +223,6 @@ fn run_waiting(succeeded: bool) {
         drop_waiting("this task did not finish");
         return;
     }
-    // Ctrl held while a Drive task types would turn its keys into
-    // shortcuts: the next one starts once the talk keys come up.
-    if super::talk_key::is_held() {
-        if with_popover(|p| !p.waiting.is_empty() && !p.held_back).unwrap_or(false) {
-            with_popover(|p| p.held_back = true);
-            show_output("(the next request starts when you release the talk keys)");
-        }
-        return;
-    }
     let Some(Some((said, brain))) =
         with_popover(|p| p.waiting.take_next().map(|said| (said, p.brain.clone())))
     else {
@@ -245,20 +233,6 @@ fn run_waiting(succeeded: bool) {
     show_output("(running the next request you said)");
     if !start_spoken(&said.wav, said.note, Earlier::Keep) {
         drop_waiting("that request did not start");
-    }
-}
-
-/// The talk keys came up: run the requests held back meanwhile.
-pub fn run_held_back() {
-    let held_back = with_popover(|p| {
-        let held_back = p.held_back && p.task.is_none();
-        if held_back {
-            p.held_back = false;
-        }
-        held_back
-    });
-    if held_back == Some(true) {
-        run_waiting(true);
     }
 }
 
@@ -275,11 +249,7 @@ fn drop_waiting(why: &str) {
 
 /// Every waiting request taken out, its recording deleted.
 fn take_waiting() -> Vec<Said> {
-    let dropped = with_popover(|p| {
-        p.held_back = false;
-        p.waiting.drop_all()
-    })
-    .unwrap_or_default();
+    let dropped = with_popover(|p| p.waiting.drop_all()).unwrap_or_default();
     for said in &dropped {
         let _ = std::fs::remove_file(&said.wav);
     }
@@ -455,7 +425,6 @@ fn create(brain: BrainStatus) -> windows::core::Result<Popover> {
             recent: RecentTasks::default(),
             waiting: Waiting::default(),
             driving: false,
-            held_back: false,
         })
     }
 }
