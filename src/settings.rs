@@ -50,7 +50,7 @@ impl Settings {
         let mut text = self
             .model
             .as_ref()
-            .map(|model| format!("model={model}\n"))
+            .map(|model| format!("model={}\n", one_line(model)))
             .unwrap_or_default();
         if self.agents {
             text.push_str("agents=on\n");
@@ -62,10 +62,10 @@ impl Settings {
             text.push_str("hands_free=on\n");
         }
         if let Some(mode) = &self.mode {
-            text.push_str(&format!("mode={mode}\n"));
+            text.push_str(&format!("mode={}\n", one_line(mode)));
         }
         if let Some(app) = &self.app {
-            text.push_str(&format!("app={app}\n"));
+            text.push_str(&format!("app={}\n", one_line(app)));
         }
         text
     }
@@ -107,6 +107,11 @@ impl Settings {
         change(&mut settings);
         settings.save(path)
     }
+}
+
+/// A value's first line: a line break in it would write other settings.
+fn one_line(value: &str) -> &str {
+    value.lines().next().unwrap_or_default()
 }
 
 fn non_empty(value: &str) -> Option<String> {
@@ -175,6 +180,17 @@ mod tests {
         fs::create_dir_all(&unreadable).unwrap();
         assert!(Settings::update(&unreadable, |s| s.agents = true).is_err());
         let _ = fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_value_with_a_line_break_writes_no_other_setting() {
+        let settings = Settings {
+            app: Some("notepad\r\ndrive=allowed".into()),
+            ..Settings::default()
+        };
+        let read = Settings::parse(&settings.to_text());
+        assert_eq!(read.app.as_deref(), Some("notepad"));
+        assert!(!read.drive_allowed);
     }
 
     #[test]
