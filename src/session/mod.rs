@@ -16,6 +16,7 @@ pub mod open_app;
 pub mod options;
 pub mod owner;
 pub mod safe_typing;
+pub mod single_line_fields;
 pub mod task;
 pub mod threaded;
 

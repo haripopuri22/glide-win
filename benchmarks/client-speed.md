@@ -49,3 +49,13 @@ Two gaps, both glide's to close:
 2. glide sends a frame once a second while a task runs, so the brain waits
    about half a second, on average, to see what an action did. The Mac
    client sends frames as the screen changes.
+
+## Changes since
+
+- Frames soon after glide acts (#39): median task time search 3222 ->
+  2948 ms, scroll 1619 -> 866, find 3219 -> 2896, click 3263 -> 2828;
+  answer, with no action, unchanged.
+- The gate's fast path on Windows (`windows-fast-path.patch`, with glide
+  listing a native one-line Edit as `textfield`): `type #N` into a named
+  one-line field no longer waits for a decision; first action of the
+  search request 2135 -> about 1700 ms (median dispatch 501 -> 96 ms).

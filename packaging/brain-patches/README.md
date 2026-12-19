@@ -34,5 +34,20 @@ commit pinned in Cargo.toml, with these patches applied in name order by
   sign") waits for the planner's own `done`. Upstream ends a task as soon
   as its step_done check sees the goal on screen: for a question the answer
   is showing but was never said, and a copy cannot be seen at all.
+- `windows-fast-path.patch`: the safety gate's fast path, which allows
+  `type #N` into or `press #N` on an ordinary named one-line text field
+  without asking the decider, covers glide's `textfield`: a native
+  single-line Win32 Edit (`src/session/single_line_fields.rs`), as the Mac
+  lists AXTextField apart from AXTextArea. Any other Windows text box (a
+  multi-line Edit, a document, a web page's input) stays `field` and still
+  asks. `textfield` joins `field` in the brain's text-input and
+  single-line role sets. Its element lines act through UI Automation only
+  (SetValue, Focus), never a click at the centre, which `ax_only` asks of
+  the Mac client, and a password box never reaches the table. A
+  textfield's automation id that is only a number (its control number,
+  which glide checked) is not a name for the digit rule; its title and
+  label still are. `tests/test_glide_windows_fast_path.py` covers it. On
+  the client benchmark a `type #N` reached the app ~420 ms sooner (median
+  dispatch 501 -> 96 ms, `tests/desktop/bench.ps1`).
 
 Everything else is upstream's code as it was.

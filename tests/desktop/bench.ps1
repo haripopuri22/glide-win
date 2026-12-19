@@ -158,7 +158,7 @@ function Get-FixtureTable {
         if ($turn.context -match "#(\d+) $role `"$name`" @(\d+),(\d+)") { [pscustomobject]@{ N = [int]$Matches[1]; X = [int]$Matches[2]; Y = [int]$Matches[3] } }
         else { throw "the fixture's $role `"$name`" is not in the brain's table" }
     }
-    [pscustomobject]@{ Field = & $find "field" "Search for"; Search = & $find "button" "Search"; Find = & $find "button" "Find" }
+    [pscustomobject]@{ Field = & $find "(?:text)?field" "Search for"; Search = & $find "button" "Search"; Find = & $find "button" "Find" }
 }
 
 function Get-Pct([object[]]$Values, [double]$P) {
