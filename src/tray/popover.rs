@@ -700,7 +700,6 @@ fn start_request(
         // A new request quiets the last one's replies; one from the line
         // lets the answer before it finish.
         crate::voice::speaker::hush();
-        with_popover(|p| p.quiet = false);
     }
     // The brain serves other agents only while one session is connected:
     // theirs waits until this task ends.
@@ -734,6 +733,8 @@ fn start_request(
             with_popover(|p| {
                 p.task = Some(task);
                 p.driving = matches!(mode, TaskMode::Drive | TaskMode::Background);
+                // Quieting was for the task before.
+                p.quiet = false;
             });
             show_output(&echo);
             set_running(true);

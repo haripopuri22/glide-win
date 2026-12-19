@@ -189,6 +189,11 @@ fn speak(orders: Receiver<Order>) {
                     }
                     Order::Hush => {
                         said_by = Instant::now();
+                        // Quieted (by the user, mostly): what is heard next
+                        // is theirs, not an echo of glide.
+                        if let Ok(mut last) = LAST_SPOKE.lock() {
+                            *last = None;
+                        }
                         let _ = voice.Speak(
                             &HSTRING::new(),
                             (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32,
