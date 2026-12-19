@@ -32,6 +32,7 @@ use super::recent::{RecentTasks, Watching};
 use super::status::BrainStatus;
 use super::task::{OutputLog, TaskMode, TaskRequest};
 use super::task_process::{TaskEvent, TaskProcess};
+use super::waiting::{Queued, Waiting};
 use crate::settings::{Settings, settings_file};
 
 /// A task process has printed or ended.
@@ -70,6 +71,8 @@ struct Popover {
     watching: Option<Watching>,
     /// Earlier tasks, for the next one's follow-ups.
     recent: RecentTasks,
+    /// Spoken requests said while a task ran, to run after it.
+    waiting: Waiting<PathBuf>,
 }
 
 thread_local! {
@@ -116,19 +119,26 @@ fn open(brain: &BrainStatus) -> Option<(HWND, HWND)> {
 }
 
 /// glide is listening (the talk keys are held, or "Hey glide" was heard):
-/// say so with `line`, without taking the focus. False when a task is
-/// still running, which the user is told instead.
+/// say so with `line`, without taking the focus. While a task runs, what
+/// is said waits its turn, and the task's output stays. False when the
+/// popover cannot be shown.
 pub fn show_listening(brain: &BrainStatus, line: &str) -> bool {
     if !show_quietly(brain) {
         return false;
     }
-    if with_popover(|p| p.task.is_some()).unwrap_or(true) {
-        show_output(BUSY);
-        return false;
+    match with_popover(|p| p.task.is_some()) {
+        None => false,
+        // What is said now waits its turn: the running task's output stays.
+        Some(true) => {
+            show_output(&format!("{line} (it runs when this task is done)"));
+            true
+        }
+        Some(false) => {
+            with_popover(|p| p.output.clear());
+            show_output(line);
+            true
+        }
     }
-    with_popover(|p| p.output.clear());
-    show_output(line);
-    true
 }
 
 /// Whether a typed or spoken task is running now.
@@ -145,8 +155,13 @@ pub fn show_talk_ended(line: &str) {
 
 /// Run a push to talk with the mode and app chosen in the popover. The
 /// recording is deleted once its task ends, or now if it cannot start.
+/// While a task runs, a spoken request waits its turn instead.
 pub fn run_spoken(brain: &BrainStatus, wav: &Path, note: Option<&str>) {
     show_quietly(brain);
+    if with_popover(|p| p.task.is_some() || p.asking).unwrap_or(false) {
+        wait_for_turn(wav.to_path_buf());
+        return;
+    }
     let started = start_request(|url, mode, app| TaskRequest::spoken(url, wav, mode, app));
     if started {
         with_popover(|p| p.speech = Some(wav.to_path_buf()));
@@ -156,6 +171,46 @@ pub fn run_spoken(brain: &BrainStatus, wav: &Path, note: Option<&str>) {
     } else {
         let _ = std::fs::remove_file(wav);
     }
+}
+
+fn wait_for_turn(wav: PathBuf) {
+    match with_popover(|p| p.waiting.add(wav)) {
+        Some(Queued::Waiting(0)) => show_output("(heard: it runs when this task is done)"),
+        Some(Queued::Waiting(before)) => show_output(&format!(
+            "(heard: it runs when this task is done, after {before} more)"
+        )),
+        Some(Queued::Full(wav)) => {
+            let _ = std::fs::remove_file(wav);
+            show_output("(3 requests are already waiting: this one was dropped)");
+        }
+        None => {}
+    }
+}
+
+/// The task ended: after a success the next waiting request runs; after
+/// a failure or a stop, those waiting likely depended on it, so they go.
+fn run_waiting(succeeded: bool) {
+    if succeeded {
+        let Some(Some((wav, brain))) =
+            with_popover(|p| p.waiting.take_next().map(|w| (w, p.brain.clone())))
+        else {
+            return;
+        };
+        show_output("(running the next request you said)");
+        run_spoken(&brain, &wav, None);
+        return;
+    }
+    let dropped = with_popover(|p| p.waiting.drop_all()).unwrap_or_default();
+    if dropped.is_empty() {
+        return;
+    }
+    for wav in &dropped {
+        let _ = std::fs::remove_file(wav);
+    }
+    show_output(&format!(
+        "(this task did not finish, so the {} request(s) said after it were dropped)",
+        dropped.len()
+    ));
 }
 
 /// The brain's state changed; the next task uses it.
@@ -323,6 +378,7 @@ fn create(brain: BrainStatus) -> windows::core::Result<Popover> {
             asking: false,
             watching: None,
             recent: RecentTasks::default(),
+            waiting: Waiting::default(),
         })
     }
 }
@@ -632,7 +688,10 @@ fn take_task_events() {
                 }
                 show_output(&finished_line(code));
                 set_running(false);
-                super::shell::resume_agents();
+                run_waiting(code == Some(0));
+                if !task_running() {
+                    super::shell::resume_agents();
+                }
             }
         }
     }
