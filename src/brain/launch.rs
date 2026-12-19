@@ -46,6 +46,9 @@ impl Launch {
         let arguments = [
             "-I",
             "-B",
+            // Unbuffered: lines reach the log as printed (-I ignores
+            // PYTHONUNBUFFERED); the tray copies a failed task's reasons.
+            "-u",
             "-m",
             "freefall.cli",
             "serve",
@@ -99,6 +102,7 @@ mod tests {
             [
                 "-I",
                 "-B",
+                "-u",
                 "-m",
                 "freefall.cli",
                 "serve",

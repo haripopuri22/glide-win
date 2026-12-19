@@ -91,7 +91,12 @@ impl TaskLog {
         }
         let mut bytes = Vec::new();
         let _ = log.take(end - from).read_to_end(&mut bytes);
-        String::from_utf8_lossy(&bytes).into_owned()
+        let lines = String::from_utf8_lossy(&bytes).into_owned();
+        if begun_again {
+            format!("(the brain restarted meanwhile: its lines before that are gone)\n{lines}")
+        } else {
+            lines
+        }
     }
 }
 

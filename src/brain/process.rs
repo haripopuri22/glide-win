@@ -167,10 +167,7 @@ fn spawn(launch: &Launch, owner: Option<&OwnerToken>) -> Result<Child, StartErro
         .args(&launch.arguments)
         .stdin(Stdio::null())
         .stdout(log)
-        .stderr(log_for_errors)
-        // Lines reach the log as they are printed, not in 8 KiB blocks:
-        // the tray copies a failed task's reasons from it at once.
-        .env("PYTHONUNBUFFERED", "1");
+        .stderr(log_for_errors);
     // Only the brain gets the token, as Freefall's own variable, which it
     // takes out of its environment; glide's never reaches the brain's own
     // child programs (a provider's CLI, say).
