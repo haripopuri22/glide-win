@@ -22,4 +22,4 @@ pub mod safety;
 pub mod session;
 pub mod transport;
 
-pub use session::{Client, ClientConfig, Focus, FocusReader};
+pub use session::{Client, ClientConfig, Focus, FocusReader, Received};
