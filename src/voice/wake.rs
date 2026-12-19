@@ -44,6 +44,8 @@ pub const LEAST_CONFIDENCE: f32 = 0.5;
 pub const LEAST_REQUEST_CONFIDENCE: f32 = 0.2;
 /// How long "Hey glide" said alone waits for the request.
 pub const FOLLOW_UP: Duration = Duration::from_secs(8);
+/// Decoys that are only a greeting: said alone, no request.
+const GREETINGS: [&str; 2] = ["hey", "okay"];
 /// What the engine writes for the speech a wildcard matched.
 const WILDCARD_TEXT: &str = "...";
 
@@ -83,6 +85,17 @@ impl Heard {
         }
     }
 
+    /// The wake phrase again (at any confidence) or a bare "hey" or
+    /// "okay": nothing to do, even while a request is awaited.
+    fn is_greeting(&self) -> bool {
+        let phrase = self.phrase.trim();
+        !self.more
+            && WAKE_PHRASES
+                .iter()
+                .chain(GREETINGS.iter())
+                .any(|greeting| phrase.eq_ignore_ascii_case(greeting))
+    }
+
     fn is_wake(&self) -> bool {
         self.confidence >= LEAST_CONFIDENCE
             && WAKE_PHRASES
@@ -117,7 +130,7 @@ impl Wake {
             self.awaiting_until = None;
             return Next::Ignore;
         }
-        if heard.confidence < LEAST_REQUEST_CONFIDENCE {
+        if heard.is_greeting() || heard.confidence < LEAST_REQUEST_CONFIDENCE {
             return Next::Ignore;
         }
         self.awaiting_until = None;
@@ -227,6 +240,13 @@ mod tests {
         let now = Instant::now();
         wake.heard(&heard("hey glide", false, 0.9), now);
         assert_eq!(wake.heard(&heard("", true, 0.1), now), Next::Ignore);
+        for greeting in ["hey", "okay"] {
+            assert_eq!(wake.heard(&heard(greeting, false, 0.9), now), Next::Ignore);
+        }
+        assert_eq!(
+            wake.heard(&heard("hey glide", false, 0.4), now),
+            Next::Ignore
+        );
         assert!(wake.is_awaiting(now));
         let later = now + FOLLOW_UP / 2;
         assert_eq!(
