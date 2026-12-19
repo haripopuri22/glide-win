@@ -47,6 +47,8 @@ pub enum Event {
     Woke,
     /// The wait after "Hey glide" alone ran out with no request.
     NoRequest,
+    /// A request was heard, but its audio could not be read.
+    Unheard(String),
     /// The input ended (a WAV file read to its end).
     Ended,
 }
@@ -96,10 +98,10 @@ impl HandsFree {
             Some(Recognized::Utterance { heard, pcm }) => {
                 // Judged by when it was said: a request begun in the wait
                 // counts, however long it takes to say.
-                let said = self.speaking_since.take().unwrap_or_else(Instant::now);
+                let said = self.speech_began();
                 match (self.wake.heard(&heard, said), pcm) {
-                    (Next::Send, Some(pcm)) => Some(Event::Request(pcm)),
-                    (Next::Send, None) => None,
+                    (Next::Send, Ok(pcm)) => Some(Event::Request(pcm)),
+                    (Next::Send, Err(why)) => Some(Event::Unheard(why)),
                     (Next::AwaitRequest, _) => Some(Event::Woke),
                     (Next::Ignore, _) => None,
                 }
@@ -120,14 +122,24 @@ impl HandsFree {
     }
 
     /// A request may still come: the wait is on, or speech begun in it
-    /// is still being said (for no longer than any utterance takes).
+    /// is still being said.
     fn is_awaiting(&self) -> bool {
-        let now = Instant::now();
-        let since = self
-            .speaking_since
-            .filter(|since| now.duration_since(*since) < LONGEST_UTTERANCE)
-            .unwrap_or(now);
-        self.wake.is_awaiting(since)
+        self.wake
+            .is_awaiting(self.speech_start().unwrap_or_else(Instant::now))
+    }
+
+    /// When the utterance just heard began, which ends it.
+    fn speech_began(&mut self) -> Instant {
+        let began = self.speech_start().unwrap_or_else(Instant::now);
+        self.speaking_since = None;
+        began
+    }
+
+    /// When the speech now being heard began; None after longer than any
+    /// utterance takes, as when the engine gave no result for it.
+    fn speech_start(&self) -> Option<Instant> {
+        self.speaking_since
+            .filter(|since| since.elapsed() < LONGEST_UTTERANCE)
     }
 }
 
@@ -139,9 +151,9 @@ enum Recognized {
     Unrecognized,
     Utterance {
         heard: Heard,
-        /// Its audio; None when it could not be read (a wake phrase alone
+        /// Its audio, or why it could not be read (a wake phrase alone
         /// needs none).
-        pcm: Option<Vec<u8>>,
+        pcm: Result<Vec<u8>, String>,
     },
     /// The end of the input.
     Ended,
@@ -401,9 +413,7 @@ unsafe fn utterance(result: &ISpRecoResult) -> Result<Recognized, String> {
         };
         Ok(Recognized::Utterance {
             heard: Heard::from_engine(&words, grammar == WAKE_GRAMMAR, confidence),
-            pcm: audio(result)
-                .inspect_err(|e| eprintln!("hands-free: no audio for an utterance: {e}"))
-                .ok(),
+            pcm: audio(result),
         })
     }
 }
@@ -595,6 +605,7 @@ mod tests {
                     }
                     Some(Event::Woke) => got.push(Got::Woke),
                     Some(Event::NoRequest) => got.push(Got::NoRequest),
+                    Some(Event::Unheard(why)) => panic!("{why}"),
                     Some(Event::Ended) => break,
                     None => {}
                 }
