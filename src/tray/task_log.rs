@@ -73,9 +73,14 @@ impl TaskLog {
             return "(the brain's log could not be read)".into();
         };
         let end = log.metadata().map_or(0, |m| m.len());
-        let from = self
-            .brain_log_from
-            .max(end.saturating_sub(MOST_BRAIN_BYTES));
+        // Shorter than at the start: the brain restarted (a model switch)
+        // and its log began again.
+        let start = if end < self.brain_log_from {
+            0
+        } else {
+            self.brain_log_from
+        };
+        let from = start.max(end.saturating_sub(MOST_BRAIN_BYTES));
         if end <= from || log.seek(SeekFrom::Start(from)).is_err() {
             return "(nothing)".into();
         }
@@ -143,6 +148,19 @@ mod tests {
         let text = fs::read_to_string(&log).unwrap();
         assert!(text.contains("REFUSED type of 900 characters"), "{text}");
         assert!(!text.contains("before the task"), "{text}");
+        let _ = fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_brain_log_begun_again_is_read_from_its_start() {
+        let folder = folder("restarted");
+        let (log, brain) = (folder.join("tasks.log"), folder.join("brain.log"));
+        fs::write(&brain, "x".repeat(5000)).unwrap();
+        let task = TaskLog::start(&log, "> open mail", &brain);
+        fs::write(&brain, "new brain: REFUSED click\n").unwrap();
+        task.finish("(stopped, exit code 1)", true);
+        let text = fs::read_to_string(&log).unwrap();
+        assert!(text.contains("new brain: REFUSED click"), "{text}");
         let _ = fs::remove_dir_all(folder);
     }
 

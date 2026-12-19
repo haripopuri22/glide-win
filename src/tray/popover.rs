@@ -697,12 +697,19 @@ fn start_request(
     }
     let started = request.and_then(|request| {
         let memory = with_popover(|p| p.recent.as_memory(Instant::now())).unwrap_or_default();
-        let task = start_task(window, &request, &memory, sender)?;
+        // Before the task starts, so the brain's first lines for it count.
         let log = TaskLog::start(
             &TaskLog::file(),
             &format!("{} {}", local_time(), request.echo()),
             &crate::run_brain::log_file(),
         );
+        let task = match start_task(window, &request, &memory, sender) {
+            Ok(task) => task,
+            Err(why) => {
+                log.finish(&format!("(did not start: {why})"), false);
+                return Err(why);
+            }
+        };
         with_popover(|p| {
             p.watching = Some(request.watching());
             p.log = Some(log);
