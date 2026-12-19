@@ -73,10 +73,16 @@ impl Listening {
 }
 
 impl Drop for Listening {
+    /// Stops the thread; a recording it saved that no one took is deleted.
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
+        }
+        for heard in self.heard.try_iter() {
+            if let Heard::Request(wav) = heard {
+                let _ = std::fs::remove_file(wav);
+            }
         }
     }
 }
