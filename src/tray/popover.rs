@@ -19,12 +19,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE,
     CBS_DROPDOWNLIST, CreateWindowExW, DefWindowProcW, ES_AUTOHSCROLL, ES_AUTOVSCROLL,
     ES_MULTILINE, ES_READONLY, GetWindowTextLengthW, GetWindowTextW, HMENU, IDCANCEL, IDOK,
-    IsDialogMessageW, MSG, PostMessageW, RegisterClassW, SPI_GETWORKAREA, SW_HIDE, SW_SHOW,
-    SW_SHOWNOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW,
-    SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_SETFONT, WNDCLASSW, WS_BORDER,
-    WS_CAPTION, WS_CHILD, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
-    WS_VISIBLE, WS_VSCROLL,
+    IsDialogMessageW, KillTimer, MSG, PostMessageW, RegisterClassW, SPI_GETWORKAREA, SW_HIDE,
+    SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos, SetWindowTextW, ShowWindow,
+    SystemParametersInfoW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_SETFONT,
+    WM_TIMER, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -47,6 +47,10 @@ const WIDTH: i32 = 460;
 const HEIGHT: i32 = 350;
 const MARGIN: i32 = 12;
 const OUTPUT_LINES: usize = 500;
+/// The popover's timer that starts the next waiting request.
+const NEXT_TIMER: usize = 1;
+/// How soon it does, and how often it looks again while keys are down.
+const NEXT_AFTER_MS: u32 = 300;
 const BUSY: &str = "A task is still running: stop it first.";
 
 struct Popover {
@@ -75,6 +79,14 @@ struct Popover {
     waiting: Waiting<Said>,
     /// The running task clicks and types (Drive, Background).
     driving: bool,
+}
+
+impl Popover {
+    /// A task runs, the Drive question is open, or requests wait their
+    /// turn: nothing else may start (no other task, no agents' session).
+    fn busy(&self) -> bool {
+        self.task.is_some() || self.asking || !self.waiting.is_empty()
+    }
 }
 
 thread_local! {
@@ -128,9 +140,9 @@ pub fn show_listening(brain: &BrainStatus, line: &str) -> bool {
     if !show_quietly(brain) {
         return false;
     }
-    match with_popover(|p| p.task.is_some()) {
+    match with_popover(|p| p.busy()) {
         None => false,
-        // What is said now waits its turn: the running task's output stays.
+        // What is said now waits its turn: the output in view stays.
         Some(true) => {
             show_output(&format!("{line} (it runs when this task is done)"));
             true
@@ -145,7 +157,7 @@ pub fn show_listening(brain: &BrainStatus, line: &str) -> bool {
 
 /// Whether a typed or spoken task is running now.
 pub fn task_running() -> bool {
-    with_popover(|p| p.task.is_some()).unwrap_or(false)
+    with_popover(|p| p.busy()).unwrap_or(false)
 }
 
 /// A push to talk ended in nothing to send (a tap, a failed microphone).
@@ -158,7 +170,8 @@ pub fn show_talk_ended(line: &str) {
 /// While a task runs, a spoken request waits its turn instead.
 pub fn run_spoken(brain: &BrainStatus, wav: &Path, note: Option<&'static str>) {
     show_quietly(brain);
-    if with_popover(|p| p.task.is_some()).unwrap_or(false) {
+    // Behind a running task, or requests already waiting: in turn.
+    if with_popover(|p| p.task.is_some() || !p.waiting.is_empty()).unwrap_or(false) {
         wait_for_turn(Said {
             wav: wav.to_path_buf(),
             note,
@@ -223,10 +236,35 @@ fn run_waiting(succeeded: bool) {
         drop_waiting("this task did not finish");
         return;
     }
-    // Ctrl held while a Drive task types would turn its keys into
-    // shortcuts; and what is being said now would jump the line.
-    if super::talk_key::is_held() || super::talk_key::any_key_down() {
-        drop_waiting("the talk keys were held as this task ended");
+    start_next_soon();
+}
+
+/// The next waiting request starts from a timer of the popover's, not in
+/// the middle of handling the task that ended.
+fn start_next_soon() {
+    if let Some(window) = with_popover(|p| (!p.waiting.is_empty()).then_some(p.window)).flatten() {
+        // SAFETY: our own window; the timer is killed when it fires.
+        let _ = unsafe { SetTimer(Some(window), NEXT_TIMER, NEXT_AFTER_MS, None) };
+    }
+}
+
+fn start_next_waiting(window: HWND) {
+    // SAFETY: our own window's timer.
+    let _ = unsafe { KillTimer(Some(window), NEXT_TIMER) };
+    let Some((free, mode)) =
+        with_popover(|p| (p.task.is_none() && !p.asking, selected_mode(p.mode_box)))
+    else {
+        return;
+    };
+    if !free {
+        // Whatever runs now starts the next one when it ends.
+        return;
+    }
+    // Ctrl down while a task types would turn its keys into shortcuts:
+    // wait for the keys to come up (a push to talk joins the line).
+    let types = matches!(mode, TaskMode::Drive | TaskMode::Background);
+    if types && (super::talk_key::is_held() || super::talk_key::any_key_down()) {
+        start_next_soon();
         return;
     }
     let Some(Some((said, brain))) =
@@ -245,6 +283,10 @@ fn run_waiting(succeeded: bool) {
 /// Every waiting request goes, its recording deleted, saying `why`.
 fn drop_waiting(why: &str) {
     let dropped = take_waiting();
+    // The agents waited for the line to end.
+    if !task_running() {
+        super::shell::resume_agents();
+    }
     if !dropped.is_empty() {
         show_output(&format!(
             "({why}, so the {} request(s) said after it were dropped: say them again)",
@@ -519,6 +561,10 @@ extern "system" fn window_procedure(
             take_task_events();
             LRESULT(0)
         }
+        WM_TIMER if wparam.0 == NEXT_TIMER => {
+            start_next_waiting(window);
+            LRESULT(0)
+        }
         WM_CLOSE => {
             hide(window);
             LRESULT(0)
@@ -549,7 +595,8 @@ fn run_task() {
 #[derive(Clone, Copy, PartialEq)]
 enum Earlier {
     Clear,
-    /// It runs right after the one shown, which stays in view.
+    /// It is the next request in line, run after the one shown, which
+    /// stays in view.
     Keep,
 }
 
@@ -564,7 +611,11 @@ fn start_request(
             p.app_box,
             p.brain.clone(),
             p.events_sender.clone(),
-            p.task.is_some() || p.asking,
+            // A request from the line may start with others behind it.
+            match earlier {
+                Earlier::Clear => p.busy(),
+                Earlier::Keep => p.task.is_some() || p.asking,
+            },
         )
     }) else {
         return false;
