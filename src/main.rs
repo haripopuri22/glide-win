@@ -1,6 +1,9 @@
 use glide::cli::{self, Request};
 
 fn main() {
+    // First, while this is the only thread: the flag must not pass on to
+    // any app a task opens.
+    glide::session::take_memory_from_tray();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let code = match cli::parse(&args) {
         Ok(Request::Version) => {

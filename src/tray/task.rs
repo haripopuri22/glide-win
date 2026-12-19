@@ -126,6 +126,19 @@ impl TaskRequest {
     }
 
     /// How the task reads in the output: what was typed, or that it was spoken.
+    /// What watches its output for the request and how it ended.
+    pub fn watching(&self) -> super::recent::Watching {
+        let watching = match &self.input {
+            TaskInput::Text(text) => super::recent::Watching::typed(text),
+            TaskInput::Speech(_) => super::recent::Watching::spoken(),
+        };
+        if self.mode == TaskMode::DryRun {
+            watching.rehearsed()
+        } else {
+            watching
+        }
+    }
+
     pub fn echo(&self) -> String {
         match &self.input {
             TaskInput::Text(text) => format!("> {text}"),

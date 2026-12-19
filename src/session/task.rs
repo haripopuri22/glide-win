@@ -77,8 +77,62 @@ pub fn send_speech(
         ev::INPUT_AUDIO_END,
         Some(session),
         now,
-        FIRST_EVENT_ID,
+        FIRST_EVENT_ID + 1,
         &no_data,
+    ))
+}
+
+/// The memory the tray wrote to standard input, read when glide starts.
+static MEMORY_FROM_TRAY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// If the tray said it wrote the user's memory to standard input, read it
+/// now, so the tray's write never waits, and take the flag out of this
+/// process's environment, so no app a task opens inherits it (a glide run
+/// from there would wait on its console). Call first in `main`, while no
+/// other thread runs.
+pub fn take_memory_from_tray() {
+    if std::env::var_os(MEMORY_ON_STDIN).is_none() {
+        return;
+    }
+    // SAFETY: called at the start of main, before any other thread exists.
+    unsafe { std::env::remove_var(MEMORY_ON_STDIN) };
+    let mut memory = String::new();
+    if std::io::Read::read_to_string(&mut std::io::stdin(), &mut memory).is_ok() {
+        let _ = MEMORY_FROM_TRAY.set(memory);
+    }
+}
+
+fn memory_from_tray() -> Option<&'static str> {
+    MEMORY_FROM_TRAY
+        .get()
+        .map(String::as_str)
+        .filter(|memory| !memory.trim().is_empty())
+}
+
+/// Set by the tray when it writes the user's recent tasks to this
+/// process's standard input, for the brain to know what a follow-up
+/// refers to (Freefall's `memory.set`). The memory itself is never in the
+/// environment, which every app a task opens would inherit.
+pub const MEMORY_ON_STDIN: &str = "GLIDE_MEMORY_ON_STDIN";
+/// The longest memory the brain accepts (Freefall's MAX_MEMORY_CHARS).
+const MEMORY_CHARS: usize = 2000;
+
+/// Give the brain the user's memory before the task: it is in the
+/// planner's prompt, fenced as untrusted, and never in its run log.
+pub fn send_memory(
+    connection: &mut impl Transport,
+    session: &str,
+    now: f64,
+    memory: &str,
+) -> Result<(), String> {
+    let memory: String = memory.chars().take(MEMORY_CHARS).collect();
+    let data = HashMap::from([("text", memory)]);
+    connection.send_text(encode(
+        "memory.set",
+        Some(session),
+        now,
+        FIRST_EVENT_ID,
+        &data,
     ))
 }
 
@@ -101,11 +155,19 @@ pub fn run_task<T: Transport>(
     budget: Duration,
     mut output: impl FnMut(String),
 ) -> Result<(), String> {
+    // Best effort: the task runs without it if it cannot be sent.
+    let memory_sent = memory_from_tray()
+        .is_some_and(|memory| send_memory(connection, session, client.now(), memory).is_ok());
     match ask {
         Ask::Text(text) => client.send_text(text)?,
         Ask::Speech(pcm) => send_speech(connection, session, client.now(), pcm)?,
     }
-    let spoken = matches!(ask, Ask::Speech(_));
+    let spoken = match ask {
+        Ask::Text(_) => None,
+        Ask::Speech(_) => Some(Spoken {
+            memory_refusal_forgiven: !memory_sent,
+        }),
+    };
     let start = Instant::now();
     let mut printed = Printed::for_task();
     let outcome = wait_for_task(
@@ -121,6 +183,25 @@ pub fn run_task<T: Transport>(
     outcome
 }
 
+/// A spoken task, before the brain says what it heard.
+#[derive(Debug, Clone, Copy)]
+struct Spoken {
+    /// The brain may refuse the memory sent before the recording
+    /// (`bad_event`); that one refusal does not end the wait.
+    memory_refusal_forgiven: bool,
+}
+
+impl Spoken {
+    /// An error before the recording became a task: does it end the wait?
+    fn ends_wait(&mut self, code: &str) -> bool {
+        if code == "bad_event" && !self.memory_refusal_forgiven {
+            self.memory_refusal_forgiven = true;
+            return false;
+        }
+        true
+    }
+}
+
 /// Brain errors that refuse the request itself: the model has no key, or
 /// a scripted demo model was asked to act outside dry run.
 const REFUSED_REQUEST: [&str; 2] = ["missing_key", "dry_run_only"];
@@ -133,7 +214,7 @@ const REFUSED_REQUEST: [&str; 2] = ["missing_key", "dry_run_only"];
 fn wait_for_task<T: Transport>(
     client: &mut Client<T>,
     budget: Duration,
-    spoken: bool,
+    mut spoken: Option<Spoken>,
     mut elapsed: impl FnMut() -> Duration,
     printed: &mut Printed,
     output: &mut impl FnMut(String),
@@ -160,12 +241,16 @@ fn wait_for_task<T: Transport>(
             return Ok(());
         }
         match event {
-            Some(BrainEvent::Error(e)) if spoken && !heard => return Err(e.message),
+            Some(BrainEvent::Error(e))
+                if !heard && spoken.as_mut().is_some_and(|s| s.ends_wait(&e.code)) =>
+            {
+                return Err(e.message);
+            }
             Some(BrainEvent::Error(e)) if REFUSED_REQUEST.contains(&e.code.as_str()) => {
                 return Err(e.message);
             }
             Some(BrainEvent::TaskUpdated(task)) => {
-                if !heard && spoken {
+                if !heard && spoken.is_some() {
                     output(format!("heard: {}", task.title));
                 }
                 heard = true;
@@ -473,6 +558,36 @@ mod tests {
             lines.last().map(String::as_str),
             Some("the brain closed the session")
         );
+    }
+
+    #[test]
+    fn one_refused_memory_does_not_end_a_spoken_task() {
+        let mut after_memory = Spoken {
+            memory_refusal_forgiven: false,
+        };
+        assert!(!after_memory.ends_wait("bad_event"));
+        assert!(after_memory.ends_wait("bad_event"));
+        let mut without_memory = Spoken {
+            memory_refusal_forgiven: true,
+        };
+        assert!(without_memory.ends_wait("bad_event"));
+        assert!(without_memory.ends_wait("audio"));
+    }
+
+    #[test]
+    fn the_memory_goes_to_the_session_capped_at_what_the_brain_takes() {
+        let (_client, mut connection, mut brain) = session();
+        sent(&mut brain);
+        let long = "x".repeat(MEMORY_CHARS + 50);
+        send_memory(&mut connection, "s_1", 2.0, &long).unwrap();
+        let messages = sent(&mut brain);
+        let Some(Incoming::Text(memory)) = messages.last() else {
+            panic!("no memory: {messages:?}");
+        };
+        let memory: Value = serde_json::from_str(memory).unwrap();
+        assert_eq!(memory["type"], "memory.set");
+        assert_eq!(memory["session"], "s_1");
+        assert_eq!(memory["data"]["text"].as_str().unwrap().len(), MEMORY_CHARS);
     }
 
     #[test]
