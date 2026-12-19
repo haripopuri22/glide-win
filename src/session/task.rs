@@ -82,12 +82,31 @@ pub fn send_speech(
     ))
 }
 
-/// The memory the tray wrote to standard input, if it said it did.
-fn memory_from_tray() -> Option<String> {
-    std::env::var_os(MEMORY_ON_STDIN)?;
+/// The memory the tray wrote to standard input, read when glide starts.
+static MEMORY_FROM_TRAY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// If the tray said it wrote the user's memory to standard input, read it
+/// now, so the tray's write never waits, and take the flag out of this
+/// process's environment, so no app a task opens inherits it (a glide run
+/// from there would wait on its console). Call first in `main`, while no
+/// other thread runs.
+pub fn take_memory_from_tray() {
+    if std::env::var_os(MEMORY_ON_STDIN).is_none() {
+        return;
+    }
+    // SAFETY: called at the start of main, before any other thread exists.
+    unsafe { std::env::remove_var(MEMORY_ON_STDIN) };
     let mut memory = String::new();
-    std::io::Read::read_to_string(&mut std::io::stdin(), &mut memory).ok()?;
-    (!memory.trim().is_empty()).then_some(memory)
+    if std::io::Read::read_to_string(&mut std::io::stdin(), &mut memory).is_ok() {
+        let _ = MEMORY_FROM_TRAY.set(memory);
+    }
+}
+
+fn memory_from_tray() -> Option<&'static str> {
+    MEMORY_FROM_TRAY
+        .get()
+        .map(String::as_str)
+        .filter(|memory| !memory.trim().is_empty())
 }
 
 /// Set by the tray when it writes the user's recent tasks to this
@@ -137,7 +156,7 @@ pub fn run_task<T: Transport>(
     mut output: impl FnMut(String),
 ) -> Result<(), String> {
     if let Some(memory) = memory_from_tray() {
-        send_memory(connection, session, client.now(), &memory)?;
+        send_memory(connection, session, client.now(), memory)?;
     }
     match ask {
         Ask::Text(text) => client.send_text(text)?,

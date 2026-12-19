@@ -44,8 +44,12 @@ impl TaskProcess {
         without_console_window(&mut command);
         let mut child = command.spawn()?;
         if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
-            // Small (a few KiB): the pipe takes it whole; dropping closes it.
-            stdin.write_all(text.as_bytes())?;
+            // From a thread of its own, so a child that reads late (or never)
+            // cannot hold up the caller; dropping the pipe closes it.
+            let text = text.to_string();
+            thread::spawn(move || {
+                let _ = stdin.write_all(text.as_bytes());
+            });
         }
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
