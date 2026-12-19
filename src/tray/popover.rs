@@ -30,6 +30,7 @@ use windows::core::{HSTRING, PCWSTR, w};
 use super::status::BrainStatus;
 use super::task::{OutputLog, TaskMode, TaskRequest};
 use super::task_process::{TaskEvent, TaskProcess};
+use crate::settings::{Settings, settings_file};
 
 /// A task process has printed or ended.
 const WM_TASK: u32 = WM_APP + 10;
@@ -249,7 +250,9 @@ fn create(brain: BrainStatus) -> windows::core::Result<Popover> {
                 Some(LPARAM(name.as_ptr() as isize)),
             );
         }
-        SendMessageW(mode_box, CB_SETCURSEL, Some(WPARAM(0)), None);
+        let mode = saved_mode();
+        let place = TaskMode::ALL.iter().position(|m| *m == mode).unwrap_or(0);
+        SendMessageW(mode_box, CB_SETCURSEL, Some(WPARAM(place)), None);
         let label_x = MARGIN + mode_width + 10;
         let label_width = 112;
         child(
@@ -269,7 +272,7 @@ fn create(brain: BrainStatus) -> windows::core::Result<Popover> {
             (app_x, MARGIN + 32, MARGIN + inner - app_x, 24),
             ID_APP,
         )?;
-        let note_text = HSTRING::from(TaskMode::DryRun.note());
+        let note_text = HSTRING::from(mode.note());
         let note = child(
             window,
             w!("STATIC"),
@@ -381,7 +384,7 @@ extern "system" fn window_procedure(
         WM_COMMAND => {
             let notification = ((wparam.0 >> 16) & 0xFFFF) as u32;
             match (wparam.0 & 0xFFFF) as i32 {
-                ID_MODE if notification == CBN_SELCHANGE => show_mode_note(),
+                ID_MODE if notification == CBN_SELCHANGE => mode_picked(),
                 ID_RUN => run_task(),
                 ID_STOP => stop_task(),
                 // Enter in the task box arrives as IDOK.
@@ -494,13 +497,31 @@ fn selected_mode(mode_box: HWND) -> TaskMode {
         .unwrap_or(TaskMode::DryRun)
 }
 
-fn show_mode_note() {
+/// The mode picked last time, kept between runs: Dry run until one is.
+fn saved_mode() -> TaskMode {
+    Settings::load(&settings_file())
+        .mode
+        .and_then(|flag| TaskMode::from_flag(&flag))
+        .unwrap_or(TaskMode::DryRun)
+}
+
+/// A mode was picked: say what it does, and keep it for the next run, so
+/// a spoken task ("Hey glide, ...") runs in it with no click first.
+fn mode_picked() {
     let Some((mode_box, note)) = with_popover(|p| (p.mode_box, p.note)) else {
         return;
     };
-    let text = HSTRING::from(selected_mode(mode_box).note());
+    let mode = selected_mode(mode_box);
+    let text = HSTRING::from(mode.note());
     // SAFETY: our own static control.
     let _ = unsafe { SetWindowTextW(note, &text) };
+    let mut settings = Settings::load(&settings_file());
+    settings.mode = Some(mode.flag().to_string());
+    if let Err(e) = settings.save(&settings_file()) {
+        show_output(&format!(
+            "glide could not keep this mode for next time: {e}"
+        ));
+    }
 }
 
 fn start_task(

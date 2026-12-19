@@ -19,6 +19,8 @@ pub struct Settings {
     /// The tray listens for "Hey glide", on this computer, to take a
     /// request with no key held.
     pub hands_free: bool,
+    /// The popover's mode last picked, by its Freefall name (`drive`).
+    pub mode: Option<String>,
 }
 
 impl Settings {
@@ -34,6 +36,10 @@ impl Settings {
                 Some(("agents", value)) => settings.agents = value.trim() == "on",
                 Some(("drive", value)) => settings.drive_allowed = value.trim() == "allowed",
                 Some(("hands_free", value)) => settings.hands_free = value.trim() == "on",
+                Some(("mode", value)) => {
+                    let value = value.trim();
+                    settings.mode = (!value.is_empty()).then(|| value.to_string());
+                }
                 _ => {}
             }
         }
@@ -54,6 +60,9 @@ impl Settings {
         }
         if self.hands_free {
             text.push_str("hands_free=on\n");
+        }
+        if let Some(mode) = &self.mode {
+            text.push_str(&format!("mode={mode}\n"));
         }
         text
     }
@@ -131,6 +140,7 @@ mod tests {
             agents: true,
             drive_allowed: true,
             hands_free: true,
+            mode: Some("drive".into()),
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);

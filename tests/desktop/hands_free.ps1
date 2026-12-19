@@ -1,8 +1,7 @@
 # Hands-free end to end: "Hey glide" heard by the tray, run as a task.
 #
 # Starts glide's tray from an app folder with a data folder of its own
-# (hands-free on, nothing else chosen, so tasks run in Dry run: nothing is
-# clicked or typed). The tray listens to a spoken WAV file instead of the
+# (hands-free on, mode Dry run: nothing is clicked or typed). The tray listens to a spoken WAV file instead of the
 # microphone (GLIDE_HANDS_FREE_WAV). Reads what the popover shows and
 # checks what the brain heard.
 #
@@ -45,7 +44,8 @@ function Wait-Brain([datetime]$deadline) {
     }
     $false
 }
-Set-Content -Encoding ascii (Join-Path $work "data\glide\settings.txt") "hands_free=on"
+# Dry run named, not left to the default: nothing is clicked or typed.
+Set-Content -Encoding ascii (Join-Path $work "data\glide\settings.txt") "hands_free=on", "mode=dry-run"
 $format = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo 16000, ([System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen), ([System.Speech.AudioFormat.AudioChannel]::Mono)
 $ssml = '<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="en-US">{0}<break time="1500ms"/></speak>'
 
