@@ -148,9 +148,7 @@ pub fn task_running() -> bool {
 
 /// A push to talk ended in nothing to send (a tap, a failed microphone).
 pub fn show_talk_ended(line: &str) {
-    if with_popover(|p| p.task.is_none()).unwrap_or(false) {
-        show_output(line);
-    }
+    show_output(line);
 }
 
 /// Run a push to talk with the mode and app chosen in the popover. The
@@ -162,12 +160,20 @@ pub fn run_spoken(brain: &BrainStatus, wav: &Path, note: Option<&str>) {
         wait_for_turn(wav.to_path_buf());
         return;
     }
-    start_spoken(wav, note);
+    // The Drive box may be answered No, and then no task ends to run it.
+    if with_popover(|p| p.asking).unwrap_or(false) {
+        let _ = std::fs::remove_file(wav);
+        show_output("(not kept: answer the Drive question first, then say it again)");
+        return;
+    }
+    start_spoken(wav, note, Earlier::Clear);
 }
 
 /// Start a task for a recording, deleted if none starts; false then.
-fn start_spoken(wav: &Path, note: Option<&str>) -> bool {
-    let started = start_request(|url, mode, app| TaskRequest::spoken(url, wav, mode, app));
+fn start_spoken(wav: &Path, note: Option<&str>, earlier: Earlier) -> bool {
+    let started = start_request(earlier, |url, mode, app| {
+        TaskRequest::spoken(url, wav, mode, app)
+    });
     if started {
         with_popover(|p| p.speech = Some(wav.to_path_buf()));
         if let Some(note) = note {
@@ -204,7 +210,7 @@ fn run_waiting(succeeded: bool) {
         return;
     };
     show_output("(running the next request you said)");
-    if !start_spoken(&wav, None) {
+    if !start_spoken(&wav, None, Earlier::Keep) {
         drop_waiting("that request did not start");
     }
 }
@@ -504,12 +510,23 @@ fn run_task() {
         return;
     };
     let text = window_text(task_box);
-    start_request(|url, mode, app| TaskRequest::new(url, &text, mode, app));
+    start_request(Earlier::Clear, |url, mode, app| {
+        TaskRequest::new(url, &text, mode, app)
+    });
 }
 
 /// Start the task `request` builds from the brain's address and the chosen
 /// mode and app. One task at a time. True when it started.
+/// What a new task does with the output shown before it.
+#[derive(Clone, Copy, PartialEq)]
+enum Earlier {
+    Clear,
+    /// It runs right after the one shown, which stays in view.
+    Keep,
+}
+
 fn start_request(
+    earlier: Earlier,
     request: impl FnOnce(&str, TaskMode, &str) -> Result<TaskRequest, &'static str>,
 ) -> bool {
     let Some((window, mode_box, app_box, brain, sender, busy)) = with_popover(|p| {
@@ -546,7 +563,9 @@ fn start_request(
         BrainStatus::Ready { url } => request(url, mode, &app).map_err(str::to_string),
         other => Err(other.menu_line()),
     };
-    with_popover(|p| p.output.clear());
+    if earlier == Earlier::Clear {
+        with_popover(|p| p.output.clear());
+    }
     // The brain serves other agents only while one session is connected:
     // theirs waits until this task ends.
     if request.is_ok() {
