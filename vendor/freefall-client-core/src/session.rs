@@ -88,6 +88,15 @@ pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 pub type Opener = Box<dyn FnMut(&str) -> Result<(), String>>;
 
 /// glide-win: the element with keyboard focus, for `client.state.ax_focus`.
+/// glide-win: a command the brain sent, and when it arrived (seconds since
+/// the client started, as `CommandResult::at`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Received {
+    pub cmd_id: String,
+    pub line: String,
+    pub at: f64,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Focus {
     pub role: String,
@@ -161,8 +170,8 @@ pub struct Client<T: Transport> {
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
-    /// Every command the brain sent, as `cmd_id: line`, in order.
-    pub received: Vec<String>,
+    /// Every command the brain sent, in order.
+    pub received: Vec<Received>,
     /// glide-win: where each frame changed (`changed_rect`).
     changes: crate::change::ChangeTracker,
     /// glide-win: sends `client.state.ax_focus` with each frame when set.
@@ -473,7 +482,12 @@ impl<T: Transport> Client<T> {
             BrainEvent::Say(s) => self.said.push(s.text.clone()),
             BrainEvent::Error(e) => self.log.push(format!("brain error {}: {}", e.code, e.message)),
             BrainEvent::Commands(c) => {
-                self.received.extend(c.cmds.iter().map(|w| format!("{}: {}", w.cmd_id, w.line)));
+                let at = self.now();
+                self.received.extend(c.cmds.iter().map(|w| Received {
+                    cmd_id: w.cmd_id.clone(),
+                    line: w.line.clone(),
+                    at,
+                }));
                 self.queue.extend(c.cmds.iter().cloned());
                 self.run_queue()?;
             }

@@ -83,7 +83,9 @@ The brain's log is `%LOCALAPPDATA%\glide\logs\brain.log`; the menu opens it.
 Every task the tray runs is written to `%LOCALAPPDATA%\glide\logs\tasks.log`:
 what was asked, each line, how it ended, and for a task that failed, the
 brain's log from while it ran, which says why (a refused step, a denied
-click).
+click). Each step's line ends with where its time went, as in
+`c_4 ok=true (brain 2.3 s, here 0.4 s)`: waiting for the brain (its model,
+its checks, a fresh look at the screen), then running on your PC.
 
 From a terminal:
 

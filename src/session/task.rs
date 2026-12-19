@@ -10,10 +10,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use freefall_client_core::Client;
 use freefall_client_core::media::{self, MediaKind};
-use freefall_client_core::protocol::{BrainEvent, encode, ev};
+use freefall_client_core::protocol::{BrainEvent, CommandResult, encode, ev};
 use freefall_client_core::transport::{Incoming, Transport};
+use freefall_client_core::{Client, Received};
 
 use super::frame_clock::FrameClock;
 
@@ -385,8 +385,13 @@ struct Printed {
     said: usize,
     log: usize,
     received: usize,
+    /// When the latest printed result finished, in the client's seconds.
+    last_finished: f64,
     with_log: bool,
     with_commands: bool,
+    /// Each result with its step's time. Only in a task, one request long:
+    /// a session's first step after an idle hour did not wait on the brain.
+    with_step_times: bool,
 }
 
 /// `GLIDE_TRACE=1` also prints each command the brain sent, before its result.
@@ -396,22 +401,24 @@ impl Printed {
     fn for_task() -> Self {
         Self {
             with_commands: std::env::var_os(TRACE_ENV).is_some(),
+            with_step_times: true,
             ..Self::default()
         }
     }
 
     fn print_new<T: Transport>(&mut self, client: &Client<T>, output: &mut impl FnMut(String)) {
-        for line in &client.received[self.received..] {
+        for command in &client.received[self.received..] {
             if self.with_commands {
-                output(line.clone());
+                output(format!("{}: {}", command.cmd_id, command.line));
             }
-            if let Some(summary) = done_summary(line) {
+            if let Some(summary) = done_summary(&command.line) {
                 output(format!("done: {summary}"));
             }
         }
         for result in &client.results[self.results..] {
             let error = result.error.as_deref().unwrap_or_default();
-            output(format!("{} ok={} {error}", result.cmd_id, result.ok));
+            let step = self.step_time(&client.received, result);
+            output(format!("{} ok={} {error}{step}", result.cmd_id, result.ok));
         }
         for said in &client.said[self.said..] {
             // One line: the tray reads a reply from a single "say:" line.
@@ -428,12 +435,57 @@ impl Printed {
         self.log = client.log.len();
         self.received = client.received.len();
     }
+
+    /// The step that ended in `result`, as its line ends; empty outside a task.
+    fn step_time(&mut self, received: &[Received], result: &CommandResult) -> String {
+        let previous = std::mem::replace(&mut self.last_finished, result.at);
+        if !self.with_step_times {
+            return String::new();
+        }
+        let arrived = arrival(received, &result.cmd_id).unwrap_or(previous);
+        StepTime::of(arrived, result.at, previous).to_string()
+    }
+}
+
+/// When the brain's command `cmd_id` arrived; the latest, should an id repeat.
+fn arrival(received: &[Received], cmd_id: &str) -> Option<f64> {
+    received
+        .iter()
+        .rev()
+        .find(|c| c.cmd_id == cmd_id)
+        .map(|c| c.at)
+}
+
+/// Where one step's time went: waiting for the brain to send it (its
+/// model, its checks, a frame to see the last step by), then running here.
+#[derive(Debug, PartialEq)]
+struct StepTime {
+    brain: f64,
+    here: f64,
+}
+
+impl StepTime {
+    /// A command that `arrived` and `finished` (the client's seconds),
+    /// after the step before it finished at `previous`. One sent in a batch
+    /// arrived before then: it waited on that step, not on the brain.
+    fn of(arrived: f64, finished: f64, previous: f64) -> Self {
+        let began = arrived.max(previous);
+        Self {
+            brain: (arrived - previous).max(0.0),
+            here: (finished - began).max(0.0),
+        }
+    }
+}
+
+impl std::fmt::Display for StepTime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, " (brain {:.1} s, here {:.1} s)", self.brain, self.here)
+    }
 }
 
 /// What the brain said it did, from a received `done "summary"` line: for
 /// a question, the answer. The client runs `done` without showing it.
-fn done_summary(received: &str) -> Option<&str> {
-    let (_, line) = received.split_once(": ")?;
+fn done_summary(line: &str) -> Option<&str> {
     let quoted = line.trim().strip_prefix("done ")?.trim();
     let text = quoted.strip_prefix('"')?.strip_suffix('"')?;
     (!text.trim().is_empty()).then_some(text)
@@ -528,6 +580,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(lines.iter().filter(|l| l.starts_with("c1 ok=")).count(), 1);
+        assert!(!lines.iter().any(|l| l.contains("(brain ")), "{lines:?}");
     }
 
     #[test]
@@ -654,11 +707,41 @@ mod tests {
     #[test]
     fn the_done_summary_is_shown_as_the_answer() {
         assert_eq!(
-            done_summary(r#"c_1: done "The device name is PC-7.""#),
+            done_summary(r#"done "The device name is PC-7.""#),
             Some("The device name is PC-7.")
         );
-        assert_eq!(done_summary(r#"c_2: say "hi""#), None);
-        assert_eq!(done_summary(r#"c_3: done """#), None);
+        assert_eq!(done_summary(r#"say "hi""#), None);
+        assert_eq!(done_summary(r#"done """#), None);
+    }
+
+    #[test]
+    fn a_step_waits_on_the_brain_then_runs_here() {
+        let step = StepTime::of(3.0, 3.5, 1.0);
+        assert_eq!(
+            step,
+            StepTime {
+                brain: 2.0,
+                here: 0.5
+            }
+        );
+    }
+
+    #[test]
+    fn a_step_sent_in_a_batch_waited_on_the_step_before_not_the_brain() {
+        let step = StepTime::of(3.0, 4.5, 4.0);
+        assert_eq!(
+            step,
+            StepTime {
+                brain: 0.0,
+                here: 0.5
+            }
+        );
+    }
+
+    #[test]
+    fn a_step_line_ends_with_its_time() {
+        let step = StepTime::of(0.0, 0.26, 0.0).to_string();
+        assert_eq!(step, " (brain 0.0 s, here 0.3 s)");
     }
 
     #[test]

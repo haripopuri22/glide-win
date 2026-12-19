@@ -9,8 +9,9 @@ contributors), from https://github.com/walidboulanouar/freefall at rev
   mode that acts. With an opener set, the session calls it instead. The
   Private-mode check before it (only the target app may be opened) and the
   dry-run plan are unchanged.
-- `src/session.rs`: `Client::received`, every command line the brain sent,
-  so glide can show what it was asked to do (`GLIDE_TRACE=1`).
+- `src/session.rs`: `Client::received`, every command line the brain sent
+  and when it arrived, so glide can show what it was asked to do
+  (`GLIDE_TRACE=1`) and how long each step waited on the brain.
 - `src/change.rs` and `capture_once`: each frame's `changed_rect`, the
   largest patch that changed since the last frame (decoded at an eighth of
   its size; adds the `jpeg-decoder` crate). Upstream sends none, so the brain takes every
