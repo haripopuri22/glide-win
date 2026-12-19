@@ -155,14 +155,19 @@ pub fn run_task<T: Transport>(
     budget: Duration,
     mut output: impl FnMut(String),
 ) -> Result<(), String> {
-    if let Some(memory) = memory_from_tray() {
-        send_memory(connection, session, client.now(), memory)?;
-    }
+    // Best effort: the task runs without it if it cannot be sent.
+    let memory_sent = memory_from_tray()
+        .is_some_and(|memory| send_memory(connection, session, client.now(), memory).is_ok());
     match ask {
         Ask::Text(text) => client.send_text(text)?,
         Ask::Speech(pcm) => send_speech(connection, session, client.now(), pcm)?,
     }
-    let spoken = matches!(ask, Ask::Speech(_));
+    let spoken = match ask {
+        Ask::Text(_) => None,
+        Ask::Speech(_) => Some(Spoken {
+            memory_refusal_forgiven: !memory_sent,
+        }),
+    };
     let start = Instant::now();
     let mut printed = Printed::for_task();
     let outcome = wait_for_task(
@@ -178,6 +183,25 @@ pub fn run_task<T: Transport>(
     outcome
 }
 
+/// A spoken task, before the brain says what it heard.
+#[derive(Debug, Clone, Copy)]
+struct Spoken {
+    /// The brain may refuse the memory sent before the recording
+    /// (`bad_event`); that one refusal does not end the wait.
+    memory_refusal_forgiven: bool,
+}
+
+impl Spoken {
+    /// An error before the recording became a task: does it end the wait?
+    fn ends_wait(&mut self, code: &str) -> bool {
+        if code == "bad_event" && !self.memory_refusal_forgiven {
+            self.memory_refusal_forgiven = true;
+            return false;
+        }
+        true
+    }
+}
+
 /// Brain errors that refuse the request itself: the model has no key, or
 /// a scripted demo model was asked to act outside dry run.
 const REFUSED_REQUEST: [&str; 2] = ["missing_key", "dry_run_only"];
@@ -190,7 +214,7 @@ const REFUSED_REQUEST: [&str; 2] = ["missing_key", "dry_run_only"];
 fn wait_for_task<T: Transport>(
     client: &mut Client<T>,
     budget: Duration,
-    spoken: bool,
+    mut spoken: Option<Spoken>,
     mut elapsed: impl FnMut() -> Duration,
     printed: &mut Printed,
     output: &mut impl FnMut(String),
@@ -217,12 +241,16 @@ fn wait_for_task<T: Transport>(
             return Ok(());
         }
         match event {
-            Some(BrainEvent::Error(e)) if spoken && !heard => return Err(e.message),
+            Some(BrainEvent::Error(e))
+                if !heard && spoken.as_mut().is_some_and(|s| s.ends_wait(&e.code)) =>
+            {
+                return Err(e.message);
+            }
             Some(BrainEvent::Error(e)) if REFUSED_REQUEST.contains(&e.code.as_str()) => {
                 return Err(e.message);
             }
             Some(BrainEvent::TaskUpdated(task)) => {
-                if !heard && spoken {
+                if !heard && spoken.is_some() {
                     output(format!("heard: {}", task.title));
                 }
                 heard = true;
@@ -530,6 +558,20 @@ mod tests {
             lines.last().map(String::as_str),
             Some("the brain closed the session")
         );
+    }
+
+    #[test]
+    fn one_refused_memory_does_not_end_a_spoken_task() {
+        let mut after_memory = Spoken {
+            memory_refusal_forgiven: false,
+        };
+        assert!(!after_memory.ends_wait("bad_event"));
+        assert!(after_memory.ends_wait("bad_event"));
+        let mut without_memory = Spoken {
+            memory_refusal_forgiven: true,
+        };
+        assert!(without_memory.ends_wait("bad_event"));
+        assert!(without_memory.ends_wait("audio"));
     }
 
     #[test]
