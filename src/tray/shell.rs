@@ -472,8 +472,14 @@ fn hands_free_heard() {
         .unwrap_or_default();
     for heard in heard {
         let pushed = talk_key::held_within(AFTER_PUSH_TO_TALK);
-        // Most likely glide itself, heard while it spoke.
-        let echo = !pushed && speaker::spoke_within(AFTER_SPEAKING);
+        // "Hey glide" while glide speaks interrupts it; anything else heard
+        // then is most likely glide itself.
+        if matches!(heard, hands_free::Heard::Woke) && !pushed {
+            popover::quiet();
+        }
+        let echo = !pushed
+            && !matches!(heard, hands_free::Heard::Woke)
+            && speaker::spoke_within(AFTER_SPEAKING);
         if (pushed || echo) && !matches!(heard, hands_free::Heard::Failed(_)) {
             if let hands_free::Heard::Request(wav) = heard {
                 let _ = std::fs::remove_file(wav);
@@ -584,7 +590,7 @@ fn remove_icon() {
 /// between two checks), they end the first push to talk and start another.
 fn talk_pressed(window: HWND) {
     // The recording must not catch glide's own voice.
-    speaker::hush();
+    popover::quiet();
     if talk_key::is_held() {
         talk_ended(talk_key::finish(window));
     }

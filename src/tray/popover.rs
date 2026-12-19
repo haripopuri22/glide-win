@@ -89,6 +89,9 @@ struct Popover {
     keys_down_since: Option<Instant>,
     /// Stop was pressed for the running task, even if it ended anyway.
     stop_pressed: bool,
+    /// The user quieted glide (Esc, a push to talk): the running task's
+    /// replies are shown, not said.
+    quiet: bool,
     /// The running task's entry in the tasks log.
     log: Option<TaskLog>,
 }
@@ -512,6 +515,7 @@ fn create(brain: BrainStatus) -> windows::core::Result<Popover> {
             driving: false,
             keys_down_since: None,
             stop_pressed: false,
+            quiet: false,
             log: None,
         })
     }
@@ -594,7 +598,7 @@ extern "system" fn window_procedure(
                 id if id == IDOK.0 => run_task(),
                 // Esc hides the popover and quiets glide.
                 id if id == IDCANCEL.0 => {
-                    crate::voice::speaker::hush();
+                    quiet();
                     hide(window);
                 }
                 _ => {}
@@ -696,6 +700,7 @@ fn start_request(
         // A new request quiets the last one's replies; one from the line
         // lets the answer before it finish.
         crate::voice::speaker::hush();
+        with_popover(|p| p.quiet = false);
     }
     // The brain serves other agents only while one session is connected:
     // theirs waits until this task ends.
@@ -851,6 +856,12 @@ fn start_task(
     .map_err(|e| format!("cannot start glide.exe: {e}"))
 }
 
+/// Quiet glide: what it is saying, and the running task's next replies.
+pub fn quiet() {
+    crate::voice::speaker::hush();
+    with_popover(|p| p.quiet = true);
+}
+
 /// Stop the running task; with none running, clear the waiting line.
 fn stop_task() {
     crate::voice::speaker::hush();
@@ -880,7 +891,9 @@ fn take_task_events() {
                 // Once the user stopped it, its last lines are not said.
                 let (stopped, rehearsed) = with_popover(|p| {
                     let rehearsed = p.watching.as_ref().is_some_and(Watching::is_rehearsed);
-                    (p.stop_pressed, rehearsed)
+                    // Quieted, or the talk keys held: a recording would catch it.
+                    let silent = p.stop_pressed || p.quiet || super::talk_key::is_held();
+                    (silent, rehearsed)
                 })
                 .unwrap_or((true, false));
                 if let (Some(reply), false) = (super::task::reply_in(&line), stopped) {

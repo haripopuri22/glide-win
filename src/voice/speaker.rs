@@ -16,10 +16,12 @@ use std::time::{Duration, Instant};
 const LONGEST: usize = 600;
 /// How often the speaking thread looks whether it is still speaking.
 const LOOK_EVERY: Duration = Duration::from_millis(100);
-/// The longest glide counts as speaking after its last reply began: a
-/// voice that never reports done (no speakers) must not keep hands-free
-/// deaf.
-const LONGEST_SPEAKING: Duration = Duration::from_secs(90);
+/// How long glide counts as speaking at most, past a reply's own time (a
+/// slow voice's): a voice that never reports done (no speakers) must not
+/// keep hands-free deaf.
+const SPEAKING_SLACK: Duration = Duration::from_secs(10);
+/// A slow voice's time for one character.
+const PER_CHARACTER: Duration = Duration::from_millis(100);
 
 static ON: AtomicBool = AtomicBool::new(true);
 static LAST_SPOKE: Mutex<Option<Instant>> = Mutex::new(None);
@@ -45,7 +47,6 @@ pub fn say(text: &str) {
     }
     let text = speakable(text);
     if !text.is_empty() {
-        spoke_now();
         send(Order::Say(text));
     }
 }
@@ -142,14 +143,15 @@ fn speak(orders: Receiver<Order>) {
                         && status.ulCurrentStream >= status.ulLastStreamQueued)
             };
             let mut speaking = false;
-            let mut began = Instant::now();
+            // When everything queued should be said by, at the latest.
+            let mut said_by = Instant::now();
             loop {
                 let order = if speaking {
                     spoke_now();
                     match orders.recv_timeout(LOOK_EVERY) {
                         Ok(order) => order,
                         Err(RecvTimeoutError::Timeout) => {
-                            speaking = !is_idle() && began.elapsed() < LONGEST_SPEAKING;
+                            speaking = !is_idle() && Instant::now() < said_by;
                             if !speaking {
                                 let _ = voice.Speak(
                                     &HSTRING::new(),
@@ -169,16 +171,24 @@ fn speak(orders: Receiver<Order>) {
                 };
                 speaking = match order {
                     Order::Say(text) => {
-                        began = Instant::now();
-                        voice
+                        let queued = voice
                             .Speak(
-                                &HSTRING::from(text),
+                                &HSTRING::from(text.as_str()),
                                 (SPF_ASYNC.0 | SPF_IS_NOT_XML.0) as u32,
                                 None,
                             )
-                            .is_ok()
+                            .is_ok();
+                        if queued {
+                            // Only speech really queued counts as glide speaking.
+                            spoke_now();
+                            let takes = PER_CHARACTER * text.chars().count() as u32;
+                            said_by = said_by.max(Instant::now()) + takes + SPEAKING_SLACK;
+                        }
+                        // A reply that failed leaves the one playing playing.
+                        speaking || queued
                     }
                     Order::Hush => {
+                        said_by = Instant::now();
                         let _ = voice.Speak(
                             &HSTRING::new(),
                             (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32,
