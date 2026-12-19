@@ -36,6 +36,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{HSTRING, PCWSTR, w};
 
 use super::agents::{self, AgentSession};
+use super::hands_free::{self, Listening, WM_HANDS_FREE};
 use super::popover;
 use super::status::{BrainStatus, failure_message};
 use super::talk_key::{self, HOTKEY_ID, KEYS, RELEASE_TIMER, Talked};
@@ -56,6 +57,9 @@ const MENU_OPEN_LOG: usize = 2;
 const MENU_QUIT: usize = 3;
 const MENU_AGENTS: usize = 4;
 const MENU_OPEN_AGENTS_LOG: usize = 5;
+const MENU_HANDS_FREE: usize = 6;
+/// What hands-free listening says when "Hey glide" was heard alone.
+const WOKE_LINE: &str = "listening... say what to do";
 /// The Model submenu's items are this plus their place in `MODELS`.
 const MENU_FIRST_MODEL: usize = 100;
 
@@ -78,6 +82,10 @@ struct Tray {
     agents: Option<AgentSession>,
     /// Why that session ended, until it is turned on again.
     agents_note: Option<String>,
+    /// Whether to listen for "Hey glide" (saved in settings).
+    hands_free_on: bool,
+    /// Listening for it, once the brain is ready.
+    hands_free: Option<Listening>,
 }
 
 thread_local! {
@@ -160,6 +168,8 @@ fn open() -> Result<(), String> {
             agents_on: Settings::load(&settings_file()).agents,
             agents: None,
             agents_note: None,
+            hands_free_on: Settings::load(&settings_file()).hands_free,
+            hands_free: None,
         })
     });
     // At sign-in the taskbar may not be there yet: the timer and
@@ -272,6 +282,10 @@ extern "system" fn window_procedure(
             take_brain_result();
             LRESULT(0)
         }
+        WM_HANDS_FREE => {
+            hands_free_heard();
+            LRESULT(0)
+        }
         WM_HOTKEY if wparam.0 == HOTKEY_ID as usize => {
             talk_pressed(window);
             LRESULT(0)
@@ -319,6 +333,7 @@ fn take_brain_result() {
     };
     set_status(status);
     start_agents_if_on();
+    start_hands_free_if_on();
 }
 
 /// While a task of the user's runs, the agents' session waits: the brain
@@ -377,6 +392,88 @@ fn save_agents(on: bool) {
     settings.agents = on;
     if let Err(e) = settings.save(&settings_file()) {
         show_error(&format!("glide could not save this choice: {e}"));
+    }
+}
+
+/// Start or stop listening for "Hey glide", and save the choice.
+fn toggle_hands_free() {
+    let Some(on) = with_tray(|tray| {
+        tray.hands_free_on = !tray.hands_free_on;
+        tray.hands_free_on
+    }) else {
+        return;
+    };
+    save_hands_free(on);
+    if on {
+        start_hands_free_if_on();
+    } else {
+        stop_hands_free();
+    }
+}
+
+/// Listen for "Hey glide" if it is on and the brain is ready: a request
+/// heard before then could not run.
+fn start_hands_free_if_on() {
+    let Some(Some(window)) = with_tray(|tray| {
+        let ready = matches!(tray.status, BrainStatus::Ready { .. });
+        (tray.hands_free_on && ready && tray.hands_free.is_none()).then_some(tray.window)
+    }) else {
+        return;
+    };
+    let listening = Listening::start(window);
+    with_tray(|tray| tray.hands_free = Some(listening));
+}
+
+fn stop_hands_free() {
+    // Dropped outside `with_tray`: stopping waits for the thread.
+    let stopped = with_tray(|tray| tray.hands_free.take());
+    drop(stopped);
+}
+
+fn save_hands_free(on: bool) {
+    let mut settings = Settings::load(&settings_file());
+    settings.hands_free = on;
+    if let Err(e) = settings.save(&settings_file()) {
+        show_error(&format!("glide could not save this choice: {e}"));
+    }
+}
+
+/// What hands-free listening heard: "Hey glide" alone, a request, or why
+/// it stopped (then it is off, saved, until turned on again).
+fn hands_free_heard() {
+    let heard = with_tray(|tray| tray.hands_free.as_ref().map(Listening::take))
+        .flatten()
+        .unwrap_or_default();
+    for heard in heard {
+        let Some(status) = with_tray(|tray| tray.status.clone()) else {
+            return;
+        };
+        match heard {
+            hands_free::Heard::Woke => {
+                popover::show_listening(&status, WOKE_LINE);
+            }
+            hands_free::Heard::NoRequest => {
+                popover::show_talk_ended("(no request heard after \"Hey glide\")");
+            }
+            hands_free::Heard::Unheard(why) => {
+                popover::show_talk_ended(&format!("(glide could not hear that request: {why})"));
+            }
+            hands_free::Heard::Request(wav) => {
+                if popover::task_running() {
+                    // One task at a time: this shows that one is running.
+                    popover::show_listening(&status, WOKE_LINE);
+                    let _ = std::fs::remove_file(&wav);
+                } else {
+                    popover::run_spoken(&status, &wav, None);
+                }
+            }
+            hands_free::Heard::Failed(why) => {
+                with_tray(|tray| tray.hands_free_on = false);
+                stop_hands_free();
+                save_hands_free(false);
+                show_error(&format!("glide stopped listening for \"Hey glide\": {why}"));
+            }
+        }
     }
 }
 
@@ -453,7 +550,7 @@ fn talk_pressed(window: HWND) {
         return;
     };
     // One task at a time: do not record what would be thrown away.
-    if !popover::show_listening(&status, KEYS) {
+    if !popover::show_listening(&status, &format!("listening... release {KEYS} to send")) {
         return;
     }
     if let Err(why) = talk_key::pressed(window) {
@@ -498,7 +595,7 @@ fn is_taskbar_created(message: u32) -> bool {
 }
 
 fn show_menu(window: HWND) {
-    let Some((status_line, current, starting, talk_line, agents_on, agents_line)) =
+    let Some((status_line, current, starting, talk_line, agents_on, agents_line, hands_free_on)) =
         with_tray(|tray| {
             let starting = tray.status == BrainStatus::Starting;
             let agents_line = if tray.agents.is_some() {
@@ -515,6 +612,7 @@ fn show_menu(window: HWND) {
                 tray.talk_line.clone(),
                 tray.agents_on,
                 agents_line,
+                tray.hands_free_on,
             )
         })
     else {
@@ -563,6 +661,17 @@ fn show_menu(window: HWND) {
             // The submenu is destroyed with the menu.
             let _ = AppendMenuW(menu, flags, models.0 as usize, w!("Model"));
         }
+        let hands_free_flags = if hands_free_on {
+            MF_STRING | MF_CHECKED
+        } else {
+            MF_STRING
+        };
+        let _ = AppendMenuW(
+            menu,
+            hands_free_flags,
+            MENU_HANDS_FREE,
+            w!("Listen for \"Hey glide\" (on this PC)"),
+        );
         let agents_flags = if agents_on {
             MF_STRING | MF_CHECKED
         } else {
@@ -605,6 +714,7 @@ fn show_menu(window: HWND) {
         MENU_OPEN_POPOVER => show_popover(),
         MENU_OPEN_LOG => open_file(run_brain::log_file()),
         MENU_AGENTS => toggle_agents(),
+        MENU_HANDS_FREE => toggle_hands_free(),
         MENU_OPEN_AGENTS_LOG => open_file(agents::log_file()),
         id if (MENU_FIRST_MODEL..MENU_FIRST_MODEL + MODELS.len()).contains(&id) => {
             switch_model(&MODELS[id - MENU_FIRST_MODEL]);

@@ -98,6 +98,9 @@ pub struct Facts {
     pub brain_port: Option<u16>,
     pub talk_key: TalkKey,
     pub smart_app_control_on: bool,
+    /// Whether Windows' speech engine can listen for "Hey glide"; None
+    /// when hands-free is off, so not checked.
+    pub hands_free: Option<Result<(), String>>,
 }
 
 impl Facts {
@@ -157,6 +160,7 @@ pub fn checks(facts: &Facts) -> Vec<Check> {
     found.extend(microphone(facts));
     found.push(tray(facts));
     found.push(talk_key(facts));
+    found.push(hands_free(facts));
     found.extend(smart_app_control(facts));
     found
 }
@@ -336,6 +340,20 @@ fn talk_key(facts: &Facts) -> Check {
     }
 }
 
+fn hands_free(facts: &Facts) -> Check {
+    match &facts.hands_free {
+        None => Check::ok("hands-free: off (tray menu: Listen for \"Hey glide\")"),
+        Some(Ok(())) => {
+            Check::ok("hands-free: Windows' speech engine can listen for \"Hey glide\"")
+        }
+        Some(Err(why)) => Check::fail(
+            format!("hands-free: {why}"),
+            "add English (United States) under Speech language: `start ms-settings:speech`, \
+             then quit glide and start it again",
+        ),
+    }
+}
+
 fn smart_app_control(facts: &Facts) -> Option<Check> {
     facts.smart_app_control_on.then(|| {
         Check::warn(
@@ -409,6 +427,7 @@ mod tests {
             brain_port: Some(8771),
             talk_key: TalkKey::HeldByGlide,
             smart_app_control_on: false,
+            hands_free: Some(Ok(())),
         }
     }
 
@@ -501,6 +520,25 @@ mod tests {
     }
 
     #[test]
+    fn hands_free_is_checked_only_when_on_and_says_how_to_get_the_engine() {
+        let off = Facts {
+            hands_free: None,
+            ..healthy()
+        };
+        assert_eq!(statuses(&off), statuses(&healthy()));
+        let failing = Facts {
+            hands_free: Some(Err("no English (United States) recognizer".into())),
+            ..healthy()
+        };
+        let check = checks(&failing)
+            .into_iter()
+            .find(|c| c.what.starts_with("hands-free"))
+            .unwrap();
+        assert_eq!(check.status, Status::Fail);
+        assert!(check.fix.unwrap().contains("ms-settings:speech"));
+    }
+
+    #[test]
     fn a_taken_talk_key_and_old_windows_fail() {
         let facts = Facts {
             talk_key: TalkKey::Taken,
@@ -583,12 +621,12 @@ mod tests {
 
     #[test]
     fn smart_app_control_is_reported_only_when_on() {
-        assert_eq!(checks(&healthy()).len(), 7);
+        assert_eq!(checks(&healthy()).len(), 8);
         let facts = Facts {
             smart_app_control_on: true,
             ..healthy()
         };
-        assert_eq!(checks(&facts).len(), 8);
+        assert_eq!(checks(&facts).len(), 9);
     }
 
     #[test]

@@ -44,7 +44,17 @@ pub fn gather() -> Facts {
         talk_key: talk_key_state(tray_running, tray_state.as_ref()),
         tray_running,
         smart_app_control_on: smart_app_control_on(),
+        hands_free: Settings::load(&settings_file())
+            .hands_free
+            .then(speech_engine_ready),
     }
+}
+
+fn speech_engine_ready() -> Result<(), String> {
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+    // SAFETY: COM for doctor's own thread; it lives as long as doctor.
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    crate::voice::listener::engine_ready()
 }
 
 /// Where a key's name is set: in the user's or the system's environment

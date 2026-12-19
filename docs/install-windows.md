@@ -120,6 +120,17 @@ folder.
 popover shows what the brain heard and what it does. Or left-click the icon
 and type. If another app already uses Ctrl+Space, the tray menu says so.
 
+**Hands-free: say "Hey glide".** Right-click the icon and turn on **Listen
+for "Hey glide" (on this PC)**. Then say, in one breath or with a short pause,
+"Hey glide, open Notepad". glide shows **listening...** when it hears "Hey
+glide" alone, and waits a few seconds for what to do. Spoken tasks run in the
+mode picked in the popover: pick **Drive** for glide to open, click and type
+on its own. Windows' own speech engine listens for the wake phrase, on your
+PC; only what you say after it is sent, as a held Ctrl+Space would send it.
+It needs Windows' English (United States) speech language
+(`start ms-settings:speech`); `glide doctor` says whether it is there. Drive
+still asks, in a box, before a step that closes, sends or deletes.
+
 **Four modes.** Pick one in the popover.
 
 | Mode | What it does | Your pointer | When you press Esc twice |
@@ -149,7 +160,7 @@ Windows asks for less than macOS:
 
 | What | Why | Where |
 |---|---|---|
-| Microphone | hold-to-talk, open only while Ctrl+Space is held | Settings > Privacy & security > Microphone > **Let desktop apps access your microphone** |
+| Microphone | hold-to-talk, open only while Ctrl+Space is held; always open while **Listen for "Hey glide"** is on | Settings > Privacy & security > Microphone > **Let desktop apps access your microphone** |
 | Screen capture | frames for the model | no permission; the yellow border shows what is shared |
 | Input | Background clicks and typing | no permission; Windows does not let glide act in apps running as administrator |
 
@@ -201,6 +212,8 @@ running, the MCP server only sees the screen itself, in dry run.
 glide and its brain run on your PC and talk over loopback only. During a task
 the brain sends what the model needs (the shared frames, your words, and your
 recording to the speech-to-text provider) to the provider of the model you
-picked, with your key. Demo sends nothing. Freefall's
+picked, with your key. Demo sends nothing. With **Listen for "Hey glide"** on,
+Windows' speech engine hears the microphone on your PC, offline; glide keeps
+and sends only what was said with the wake phrase, or right after it. Freefall's
 [What leaves your computer](https://github.com/walidboulanouar/freefall#what-leaves-your-computer)
 describes the brain's side in full.

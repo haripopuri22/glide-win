@@ -3,6 +3,7 @@
 
 #[cfg(windows)]
 mod agents;
+mod hands_free;
 #[cfg(windows)]
 mod popover;
 #[cfg(windows)]

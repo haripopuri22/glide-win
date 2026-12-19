@@ -156,7 +156,7 @@ fn keys_down() -> bool {
 
 /// `%LOCALAPPDATA%\glide\voice\talk-<time>.wav`: a file of its own for
 /// each push to talk, deleted once heard.
-fn save(recording: &Recording) -> Result<PathBuf, String> {
+pub(super) fn save(recording: &Recording) -> Result<PathBuf, String> {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|since| since.as_millis())
