@@ -158,7 +158,7 @@
     } else {
         Say "  - Its icon is in the tray, by the clock. Click it to type a task, or hold Ctrl+Space to talk."
     }
-    Say "  - No model key yet? Pick Model > Demo in the tray menu for a scripted dry run."
+    Say "  - No model key yet? Set OPENAI_API_KEY (see docs/install-windows.md), then restart glide."
     Say "  - For Claude Code:  claude mcp add glide -- `"$Dir\glide.exe`" mcp"
     Say "  - Something not working?  & `"$Dir\glide.exe`" doctor"
     if (-not $env:GLIDE_NO_OPEN) { Start-Process -FilePath $Tray }

@@ -31,6 +31,7 @@ impl Settings {
     /// Unknown lines are ignored, so older glides read newer files.
     pub fn parse(text: &str) -> Self {
         let mut settings = Self::default();
+        let mut chose_not_to_drive = false;
         for line in text.lines() {
             match line.split_once('=') {
                 Some(("model", value)) => {
@@ -41,10 +42,16 @@ impl Settings {
                 Some(("drive", value)) => settings.drive_allowed = value.trim() == "allowed",
                 Some(("hands_free", value)) => settings.hands_free = value.trim() == "on",
                 Some(("app", value)) => settings.app = non_empty(value),
+                // An older glide's mode: one picked over Drive asks again,
+                // now that every task drives.
+                Some(("mode", value)) => chose_not_to_drive = value.trim() != "drive",
                 Some(("replies", value)) => settings.silent_replies = value.trim() == "silent",
                 Some(("talk_key", value)) => settings.talk_key_off = value.trim() == "off",
                 _ => {}
             }
+        }
+        if chose_not_to_drive {
+            settings.drive_allowed = false;
         }
         settings
     }
@@ -200,9 +207,15 @@ mod tests {
     }
 
     #[test]
+    fn an_older_mode_other_than_drive_asks_for_drive_again() {
+        assert!(!Settings::parse("drive=allowed\nmode=dry-run").drive_allowed);
+        assert!(!Settings::parse("mode=guide\ndrive=allowed").drive_allowed);
+        assert!(Settings::parse("drive=allowed\nmode=drive").drive_allowed);
+    }
+
+    #[test]
     fn unknown_and_empty_lines_are_ignored() {
-        // `mode=` is an older glide's: every task drives now.
-        let settings = Settings::parse("theme=dark\nmode=guide\nmodel=\n\nother");
+        let settings = Settings::parse("theme=dark\nmodel=\n\nother");
         assert_eq!(settings, Settings::default());
     }
 

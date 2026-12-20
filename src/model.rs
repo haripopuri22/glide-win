@@ -45,11 +45,6 @@ pub const MODELS: &[Model] = &[
         spec: "openrouter:google/gemini-3.1-flash-lite",
         keys: &["OPENROUTER_API_KEY"],
     },
-    Model {
-        name: "Demo (offline, scripted)",
-        spec: "fake:demo",
-        keys: &[],
-    },
 ];
 
 impl Model {
@@ -61,16 +56,17 @@ impl Model {
         self.keys.is_empty() || self.keys.iter().any(|key| has_key(key))
     }
 
-    /// The first model that can run. The demo needs no key, so there always is one.
+    /// The first model that can run; with no key at all, the first model,
+    /// whose missing key is then what the brain reports.
     pub fn first_that_can_run(has_key: &impl Fn(&str) -> bool) -> &'static Model {
         MODELS
             .iter()
             .find(|model| model.can_run(has_key))
-            .unwrap_or(&MODELS[MODELS.len() - 1])
+            .unwrap_or(&MODELS[0])
     }
 }
 
-/// Freefall's scripted models run offline.
+/// Freefall's scripted models (`glide brain --model fake:demo`) run offline.
 fn is_offline(planner: &str) -> bool {
     planner.starts_with("fake:")
 }
@@ -220,7 +216,7 @@ mod tests {
             ]
         );
         let none = BrainModels::new(None, UNCONFIGURED, &only(&[]));
-        assert_eq!(none.planner.as_deref(), Some("fake:demo"));
+        assert_eq!(none.planner.as_deref(), Some("openai:gpt-6-luna"));
     }
 
     #[test]

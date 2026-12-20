@@ -74,10 +74,9 @@ download, not a replaced release.
 glide sits in the **tray**, by the clock (click **^** if Windows hides it). It
 starts its brain, Freefall's, and the icon says when the brain is ready.
 
-1. **No key yet?** Right-click the icon, **Model**, **Demo**. Demo is a
-   scripted model with no key and no network.
-2. **Add a model key.** glide reads keys from your environment and never
-   writes them anywhere. In PowerShell, for example:
+1. **Add a model key.** glide needs one to do anything. It reads keys from
+   your environment and never writes them anywhere. In PowerShell, for
+   example:
 
    ```powershell
    [Environment]::SetEnvironmentVariable("OPENAI_API_KEY", "sk-...", "User")
@@ -89,7 +88,8 @@ starts its brain, Freefall's, and the icon says when the brain is ready.
    `OPENROUTER_API_KEY`. Speech is transcribed by OpenAI by default, so
    talking needs `OPENAI_API_KEY` whatever the model.
 
-To try the same demo from a terminal:
+To try the brain offline from a terminal, with Freefall's scripted demo
+model (it only plans, in dry run, and clicks nothing):
 
 ```powershell
 cd "$env:LOCALAPPDATA\Programs\glide"
@@ -222,7 +222,7 @@ running, the MCP server only sees the screen itself, in dry run.
 glide and its brain run on your PC and talk over loopback only. During a task
 the brain sends what the model needs (the shared frames, your words, and your
 recording to the speech-to-text provider) to the provider of the model you
-picked, with your key. Demo sends nothing. With **Listen for "Hey glide"** on,
+picked, with your key. With **Listen for "Hey glide"** on,
 Windows' speech engine hears the microphone on your PC, offline; glide keeps
 and sends only what was said with the wake phrase, or right after it. Freefall's
 [What leaves your computer](https://github.com/walidboulanouar/freefall#what-leaves-your-computer)

@@ -85,6 +85,9 @@ struct Popover {
     keys_down_since: Option<Instant>,
     /// Stop was pressed for the running task, even if it ended anyway.
     stop_pressed: bool,
+    /// The user said no to Drive: spoken requests are set aside, not asked
+    /// about again, until a typed task gets a yes.
+    drive_declined: bool,
     /// The user quieted glide (Esc, a push to talk): the running task's
     /// replies are shown, not said.
     quiet: bool,
@@ -210,6 +213,11 @@ pub fn run_spoken(brain: &BrainStatus, wav: &Path, note: Option<&'static str>) {
 
 /// Start a task for a recording, deleted if none starts; false then.
 fn start_spoken(wav: &Path, note: Option<&str>, earlier: Earlier) -> bool {
+    if with_popover(|p| p.drive_declined).unwrap_or(false) {
+        let _ = std::fs::remove_file(wav);
+        show_output(SPOKEN_AFTER_NO);
+        return false;
+    }
     let started = start_request(earlier, |url, app| Ok(TaskRequest::spoken(url, wav, app)));
     if started {
         with_popover(|p| p.speech = Some(wav.to_path_buf()));
@@ -481,6 +489,7 @@ fn create(brain: BrainStatus) -> windows::core::Result<Popover> {
             driving: false,
             keys_down_since: None,
             stop_pressed: false,
+            drive_declined: false,
             quiet: false,
             log: None,
         })
@@ -639,7 +648,10 @@ fn start_request(
     // second task (or a second box) while it is open.
     with_popover(|p| p.asking = true);
     let allowed = super::shell::drive_allowed(window);
-    with_popover(|p| p.asking = false);
+    with_popover(|p| {
+        p.asking = false;
+        p.drive_declined = !allowed;
+    });
     if !allowed {
         show_output(DRIVE_DECLINED);
         // The agents may have been kept out while the box was open.
@@ -709,8 +721,9 @@ fn start_request(
     }
 }
 
-const DRIVE_DECLINED: &str =
-    "Nothing was done: glide works only in Drive, and you said no. The next task asks again.";
+const DRIVE_DECLINED: &str = "Nothing was done: glide works only in Drive, and you said no. \
+     Type a task to be asked again.";
+const SPOKEN_AFTER_NO: &str = "Set aside: you said no to Drive. Type a task to be asked again.";
 
 /// A task started: keep its app for the next run, so a spoken task
 /// ("Hey glide, ...") runs the same way with no click first.

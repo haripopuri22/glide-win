@@ -215,12 +215,14 @@ fn model(facts: &Facts) -> Vec<Check> {
             Check::ok("model: chosen by Freefall's own configuration")
         }
         None => match Model::first_that_can_run(&tray_has) {
-            model if model.keys.is_empty() && facts.has_key_since_glide_started() => Check::warn(
-                "model: a model key was set after glide started, so only the offline demo runs",
-                RESTART_FIX,
-            ),
-            model if model.keys.is_empty() => Check::warn(
-                "model: no model key is set, so only the offline demo runs",
+            model if !model.can_run(&tray_has) && facts.has_key_since_glide_started() => {
+                Check::warn(
+                    "model: a model key was set after glide started, so no task can run yet",
+                    RESTART_FIX,
+                )
+            }
+            model if !model.can_run(&tray_has) => Check::warn(
+                "model: no model key is set, so no task can run",
                 set_key_fix(VOICE_KEY),
             ),
             model => Check::ok(format!("model: {} (the first with a key)", model.name)),
@@ -456,11 +458,7 @@ mod tests {
         };
         let found = checks(&facts);
         let model = &found[2];
-        assert_eq!(
-            model.status,
-            Status::Warn,
-            "only the demo can run: {model:?}"
-        );
+        assert_eq!(model.status, Status::Warn, "no model can run: {model:?}");
         let voice = &found[3];
         assert!(voice.what.contains("only in this terminal"), "{voice:?}");
         assert!(
