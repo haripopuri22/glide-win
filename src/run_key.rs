@@ -95,19 +95,30 @@ fn read_hidden(prompt: &str) -> io::Result<String> {
 
 #[cfg(windows)]
 mod console {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use windows::Win32::Foundation::FALSE;
     use windows::Win32::System::Console::{
         CONSOLE_MODE, ENABLE_ECHO_INPUT, GetConsoleMode, GetStdHandle, STD_INPUT_HANDLE,
-        SetConsoleMode,
+        SetConsoleCtrlHandler, SetConsoleMode,
     };
+    use windows::core::BOOL;
+
+    /// The mode to put back should Ctrl+C end glide at the prompt: the
+    /// console is shared with the shell, which would type blind after.
+    static SAVED_MODE: AtomicU32 = AtomicU32::new(0);
 
     /// The console's mode before echo went off; None when input is not a
     /// console (a pipe), which shows nothing anyway.
     pub fn hide_typing() -> Option<CONSOLE_MODE> {
-        // SAFETY: this process's own standard input handle and mode.
+        // SAFETY: this process's own standard input handle and mode; the
+        // handler is a plain function that lives as long as the process.
         unsafe {
             let input = GetStdHandle(STD_INPUT_HANDLE).ok()?;
             let mut mode = CONSOLE_MODE::default();
             GetConsoleMode(input, &mut mode).ok()?;
+            SAVED_MODE.store(mode.0, Ordering::SeqCst);
+            SetConsoleCtrlHandler(Some(restore_on_ctrl), true).ok()?;
             SetConsoleMode(input, mode & !ENABLE_ECHO_INPUT).ok()?;
             Some(mode)
         }
@@ -117,12 +128,24 @@ mod console {
         let Some(mode) = mode else {
             return;
         };
+        put_back(mode);
+        // SAFETY: removing the handler added above.
+        let _ = unsafe { SetConsoleCtrlHandler(Some(restore_on_ctrl), false) };
+    }
+
+    fn put_back(mode: CONSOLE_MODE) {
         // SAFETY: as above, putting back the mode read before.
         unsafe {
             if let Ok(input) = GetStdHandle(STD_INPUT_HANDLE) {
                 let _ = SetConsoleMode(input, mode);
             }
         }
+    }
+
+    /// Ctrl+C or Ctrl+Break at the prompt: echo back on, then the usual end.
+    unsafe extern "system" fn restore_on_ctrl(_: u32) -> BOOL {
+        put_back(CONSOLE_MODE(SAVED_MODE.load(Ordering::SeqCst)));
+        FALSE
     }
 }
 
