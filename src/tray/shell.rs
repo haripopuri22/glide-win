@@ -64,6 +64,9 @@ const MENU_HANDS_FREE: usize = 6;
 const MENU_REPLIES: usize = 7;
 const MENU_TALK_KEY: usize = 8;
 const MENU_MODEL_DIALOG: usize = 9;
+const MENU_LIVE: usize = 10;
+/// Live mode's default model is Gemini's, as in Freefall.
+const LIVE_KEY: &str = "GEMINI_API_KEY";
 /// Hands-free hears an utterance only after the silence that ends it: what
 /// was said in a push to talk arrives just after the keys come up.
 const AFTER_PUSH_TO_TALK: Duration = Duration::from_secs(2);
@@ -735,6 +738,15 @@ fn show_menu(window: HWND) {
         }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN_POPOVER, w!("Open glide"));
+        let (live_flags, live_text) = if has_key(LIVE_KEY) {
+            (MF_STRING, w!("Talk with Live (preview)"))
+        } else {
+            (
+                MF_STRING | MF_GRAYED,
+                w!("Talk with Live (preview): save GEMINI_API_KEY, then restart glide"),
+            )
+        };
+        let _ = AppendMenuW(menu, live_flags, MENU_LIVE, live_text);
         // In the menu itself, not only under Model: that submenu is greyed
         // while a brain starts, and the window says so itself.
         let _ = AppendMenuW(menu, MF_STRING, MENU_MODEL_DIALOG, w!("Model and key..."));
@@ -842,6 +854,11 @@ fn show_menu(window: HWND) {
         MENU_REPLIES => toggle_replies(),
         MENU_TALK_KEY => toggle_talk_key(window),
         MENU_MODEL_DIALOG => super::model_dialog::show(with_tray(|tray| tray.model).flatten()),
+        MENU_LIVE => {
+            if let Some(status) = with_tray(|tray| tray.status.clone()) {
+                popover::start_live(&status);
+            }
+        }
         MENU_OPEN_AGENTS_LOG => open_file(agents::log_file()),
         id if (MENU_FIRST_MODEL..MENU_FIRST_MODEL + MODELS.len()).contains(&id) => {
             switch_model(&MODELS[id - MENU_FIRST_MODEL]);

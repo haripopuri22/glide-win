@@ -180,6 +180,17 @@ pub fn show_listening(brain: &BrainStatus, line: &str) -> bool {
     }
 }
 
+/// Start a Live conversation (preview) with the mode and app chosen in the
+/// popover; it runs as a task until Stop or Esc twice.
+pub fn start_live(brain: &BrainStatus) {
+    show(brain);
+    if start_request(Earlier::Clear, TaskRequest::live) {
+        // The Live model speaks for itself: glide's own voice would say
+        // its replies a second time.
+        with_popover(|p| p.quiet = true);
+    }
+}
+
 /// Whether a typed or spoken task is running now.
 pub fn task_running() -> bool {
     with_popover(|p| p.busy()).unwrap_or(false)
