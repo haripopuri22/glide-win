@@ -1,99 +1,112 @@
 # glide-win
 
-An unofficial Windows desktop app for [Freefall](https://github.com/walidboulanouar/freefall),
-the open-source voice and screen agent. Talk to your PC, it clicks.
+**Talk to your PC, it clicks.** glide is a Windows tray app for
+[Freefall](https://github.com/walidboulanouar/freefall), the open-source voice
+and screen agent: hold Ctrl+Space, say what you want, and glide does it in your
+apps, one look at the screen and one step at a time.
 
-> glide-win is an independent project. It is not affiliated with or endorsed
-> by the Freefall authors.
+> glide-win is an independent, unofficial project. It is not affiliated with
+> or endorsed by the Freefall authors.
 
-Freefall's brain (Python) already runs on Windows, and its repository has a
-Windows client for the command line. What Windows lacks is the desktop app the
-Mac has. glide-win builds that app on top of Freefall instead of forking it:
+<p align="center"><img src="docs/assets/how-glide-works.svg" width="720" alt="You speak or type to the glide tray app. Each task runs as a glide process that trades screenshots for commands with Freefall's brain, which asks your AI model; glide carries the commands out on Windows."></p>
 
-- **The brain** is Freefall's, with three small patches for Windows
-  ([packaging/brain-patches](packaging/brain-patches/README.md)). glide-win
-  starts it and talks to it over the loopback WebSocket, like the Mac app does.
-- **Capture, accessibility, input, Esc twice** come from Freefall's
-  `freefall-windows` crate, pinned to one upstream commit in `Cargo.toml`.
-- **glide-win adds** the tray app, typed and spoken tasks (hold Ctrl+Space),
-  Drive across several apps, multitasking in Background, a marker where glide
-  is about to act, a switch that lets Claude Code and other MCP clients work
-  through glide, a one-line installer, and a regression suite that runs on a
-  real Windows desktop.
+## Quick start
 
-## Install
+1. **Install.** Windows 10 (2004 or later) or 11, 64-bit, no administrator
+   rights. In PowerShell:
 
-Windows 10 (2004 or later) or 11, 64-bit. No administrator rights; the brain's
-Python comes with glide. In PowerShell:
+   ```powershell
+   irm https://raw.githubusercontent.com/haripopuri22/glide-win/main/packaging/install.ps1 | iex
+   ```
 
-```powershell
-irm https://raw.githubusercontent.com/haripopuri22/glide-win/main/packaging/install.ps1 | iex
-```
+2. **Add a model.** Right-click the glide icon by the clock, **Model**,
+   **Model and key...**: pick a provider, paste its key, **Save**. No key?
+   Pick **Ollama** (free, on your PC) or the scripted **Demo**.
+3. **Ask.** Hold **Ctrl+Space** and say "open Notepad and write a shopping
+   list", or left-click the icon and type it.
 
-It checks the download against the release's `SHA256SUMS` before installing
-anything (that catches a broken download, not a replaced release; glide is not
-code-signed yet). **[The install guide](docs/install-windows.md)** covers the zip,
-building from source, the first open of an unsigned app, keys, permissions,
-Claude Code and uninstalling.
+Something not working? `glide doctor` says what is missing and how to fix it.
+The **[install guide](docs/install-windows.md)** covers the zip, building from
+source, the first open of an unsigned app, keys, permissions, Claude Code and
+uninstalling.
 
-## Status
+## Four modes, as in Freefall
 
-Early, but usable. glide sits in the tray, by the clock, and starts the
-bundled brain.
+| Mode | What glide does | Good for |
+|---|---|---|
+| **Dry run** | Plans each step on your real screen and clicks nothing | Trying a request safely |
+| **Guide** | Explains and points at things; never acts | "Where is the Wi-Fi setting?" |
+| **Background** | Clicks and types inside one app (named in the App box) while you keep working in another | Filling a form in Notepad while you read mail |
+| **Drive** | Uses your real mouse and keyboard, across as many apps as the task needs | "Open Chrome, find the latest mail from Alex" |
 
-- **Type a task:** left-click the icon. Pick a mode: **Dry run** shows what
-  glide would do; **Guide** explains and points, never acts; **Background**
-  clicks and types inside one app, named in the App box (for example
-  `notepad`), while you keep working in another; **Drive** uses your real
-  mouse and keyboard, across as many apps as the task needs ("open
-  Calculator, work out 125 plus 375, then type the answer into Notepad").
-  Naming an app also shares only that app's windows.
-- **Drive asks first:** the first time, a box asks whether glide may use your
-  mouse and keyboard. During a task, keep your hands off them. glide asks
-  again before a step that closes an app, sends or deletes; no answer in time
-  means no. With the whole screen shared, it never types into a terminal or
-  into a launcher that runs what is typed (Run, Start search, File Explorer).
-- **Say a task:** hold **Ctrl+Space**, talk, let go. The popover shows what the
-  brain heard and what it does, with the same mode and app. Only use your
-  voice? Turn off **Hold Ctrl+Space to talk** in the tray menu and say
-  "Hey glide" instead.
-- **Hands-free:** turn on **Listen for "Hey glide"** in the tray menu, pick
-  **Drive** once (glide keeps the mode and app of your last task), and say "Hey glide, open
-  Notepad". Windows' own speech engine
-  listens for the wake phrase offline; only what follows it is sent.
-- **Hear the answer:** glide says its replies aloud in Windows' own voice
-  ("Alex sent it"). Turn it off with **Say glide's replies aloud** in
-  the tray menu.
-- **Pick the model and paste its key:** right-click the icon, **Model**,
-  **Model and key...**: choose the provider, type the model (or keep its
-  default) and paste the key. The key goes to Windows Credential Manager and
-  the brain restarts with it. Or pick from the **Model** menu: OpenAI, Anthropic,
-  Gemini, OpenRouter, DeepSeek, Ollama (on this PC, no key) or the offline
-  Demo, as in Freefall for Mac. A provider is offered when its key is saved in
-  glide (`glide key set OPENAI_API_KEY`, kept in Windows Credential Manager)
-  or set in your environment (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
-  `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`). Speech is
-  transcribed by OpenAI by default, so voice needs `OPENAI_API_KEY`.
-- **See where it acts:** before each click or keystroke a small ring shows
-  the spot: orange for a click, blue for typing. It never takes the focus and
-  the brain never sees it.
+Drive asks once whether glide may use your mouse and keyboard, asks again
+before a step that sends, deletes or closes an app (no answer in 60 seconds
+means no), and never types into a terminal or a launcher that runs what is
+typed. **Esc twice stops everything.**
+
+## Models
+
+| Provider | Default model | Key |
+|---|---|---|
+| OpenAI | `gpt-6-luna` | `OPENAI_API_KEY` |
+| Anthropic | `claude-haiku-5-5` | `ANTHROPIC_API_KEY` |
+| Gemini | `gemini-3.1-flash-lite` | `GEMINI_API_KEY` |
+| OpenRouter | `google/gemini-3.1-flash-lite` | `OPENROUTER_API_KEY` |
+| DeepSeek | `deepseek-flash` | `DEEPSEEK_API_KEY` |
+| Ollama, on this PC | `qwen2.5vl:7b` | none: `ollama pull qwen2.5vl:7b` |
+| Demo, offline | scripted | none |
+
+Any model of a provider works: type it in **Model and key...**. Keys go to
+Windows Credential Manager (or `glide key set NAME` from a terminal), never to
+a file or log; one set in your environment wins. Speech is transcribed by
+OpenAI, so talking needs `OPENAI_API_KEY` whatever the model. Claude Pro and
+Max plans cannot be the model: Freefall needs an API key.
+
+## What else it does
+
+- **Hands-free:** turn on **Listen for "Hey glide"** in the tray menu and say
+  "Hey glide, open Notepad". Windows' own speech engine listens for the wake
+  phrase offline; only what follows it is sent. Spoken requests queue (up to
+  3) behind a running task.
+- **Follow-ups:** glide remembers your last six tasks for 30 minutes, so
+  "reply to that one" works after "find the latest mail from Alex".
+- **Hear the answer:** replies are said aloud in Windows' own voice; turn it
+  off with **Say glide's replies aloud**.
+- **See where it acts:** a small ring marks each click (orange) or keystroke
+  (blue) before it happens. It never takes the focus and the brain never sees
+  it.
+- **Open and close apps by name:** "open Weather", "close Calculator",
+  Settings pages ("About your PC").
 - **Let Claude Code use it:** turn on **Let Claude Code and other agents use
-  glide** in the tray menu, then `claude mcp add glide -- "<glide folder>\glide.exe" mcp`.
+  glide**, then `claude mcp add glide -- "<glide folder>\glide.exe" mcp`.
   Claude Code gets Freefall's MCP tools (observe, run_task, act, ...) through
   glide, starting in dry run.
-- **Open and close apps by name:** "open Weather", "close Calculator". glide
-  opens desktop and Store apps, and Settings pages by name ("About your PC").
-- **Stop:** Esc twice stops everything; **Quit glide** stops the brain too.
+- **Long tasks:** a task may run 5 minutes and 10 model steps in Drive.
+  Every step is logged in `%LOCALAPPDATA%\glide\logs\tasks.log` with where
+  its time went, as in `c_4 ok=true (brain 2.3 s, here 0.4 s)`: waiting for
+  the model, then running on your PC. A task that failed also gets the
+  brain's log from while it ran, which says why.
 
-The brain's log is `%LOCALAPPDATA%\glide\logs\brain.log`; the menu opens it.
-Every task the tray runs is written to `%LOCALAPPDATA%\glide\logs\tasks.log`:
-what was asked, each line, how it ended, and for a task that failed, the
-brain's log from while it ran, which says why (a refused step, a denied
-click). Each step's line ends with where its time went, as in
-`c_4 ok=true (brain 2.3 s, here 0.4 s)`: waiting for the brain (its model,
-its checks, a fresh look at the screen), then running on your PC.
+## How it is built
 
-From a terminal:
+glide builds the desktop app the Mac has on top of Freefall instead of
+forking it:
+
+- **The brain** is Freefall's Python server, bundled with its own Python and
+  three small patches for Windows
+  ([packaging/brain-patches](packaging/brain-patches/README.md)). glide starts
+  it and talks to it over the loopback WebSocket, as the Mac app does.
+- **Capture, accessibility, input and Esc twice** come from Freefall's
+  `freefall-windows` crate, pinned to one upstream commit, and its client
+  core, vendored with the changes listed in
+  [vendor/freefall-client-core/PATCH.md](vendor/freefall-client-core/PATCH.md).
+- **glide adds** the tray app, voice, Drive across apps, the marker, the
+  model window, the MCP switch, the installer and a regression suite that
+  runs on a real Windows desktop.
+
+## From a terminal
+
+The brain's log is `%LOCALAPPDATA%\glide\logs\brain.log`; the tray menu opens it.
 
 ```powershell
 glide brain [--model openai:gpt-6-luna]        # prints the brain's URL; Ctrl+C stops it
@@ -102,6 +115,7 @@ glide --brain ws://127.0.0.1:PORT/v1/session --text "Open Calculator" --mode dri
 glide talk --record 5 --brain ws://127.0.0.1:PORT/v1/session   # or --wav FILE.wav
 glide doctor                                   # what is missing, and how to fix it
 glide mic                                      # check the microphone
+glide key set OPENAI_API_KEY                   # save a key (pasted, not shown); key list, key forget NAME
 glide app --brain ws://127.0.0.1:PORT/v1/session   # stay connected for other agents
 glide mcp                                      # Freefall's MCP server, for Claude Code
 glide --version
@@ -123,6 +137,8 @@ glide --version
        suite proved the version 1 bar (33 of 33 cases)
 9. [ ] Speed: patches to the bundled brain, measured against Freefall's
        own benchmarks (baselines: [brain](benchmarks/brain-speed.md), [client](benchmarks/client-speed.md))
+10. [x] Freefall's providers and saved keys, chosen in a tray window (1.0.7, 1.0.8)
+11. [ ] Onboarding on first open
 
 Each step lands as its own small pull request.
 
