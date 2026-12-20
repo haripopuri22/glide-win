@@ -172,6 +172,12 @@ cargo build --release --examples
 powershell -NoProfile -File tests\desktop\run.ps1 -Glide <folder with glide.exe> -Tier fixture,apps,safety,others
 ```
 
+Two more tiers run on request: `-Tier long` pushes requests of many steps
+to their limits (typed: chained requests, scrolling to the end, eight searches in a
+row; results in [benchmarks/long-tasks.md](benchmarks/long-tasks.md)), and
+`-Tier live` asks Live mode a question about the fixture (needs
+`GEMINI_API_KEY`).
+
 Hands-free has two checks of its own. `tests\desktop\wake_probe.ps1` runs
 Windows' speech engine over Windows' voices with glide's wake grammar (no
 model, no key). `tests\desktop\hands_free.ps1` starts the tray with

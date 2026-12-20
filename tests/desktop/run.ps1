@@ -19,6 +19,14 @@
 #     the apps on this PC. A Store app opened by name, drawing in Paint,
 #     precise picking in Character Map and closing it by name; and, only
 #     reading, a File Explorer folder, a page in Edge, Settings and Weather.
+#   Tier "long" (not run by default): tasks of many steps on the fixture,
+#     run to their limits (5 minutes, as the tray gives a task): three
+#     requests chained in one sentence, scrolling to the end of the list
+#     and reading it, and eight searches in a row, past the 10 model turns
+#     a Drive task gets. Each reports how far it got, its steps, and where
+#     the time went (waiting for the brain, or running here).
+#   Tier "live" (not run by default; needs GEMINI_API_KEY): Live mode, in
+#     Guide on the fixture: a spoken question answered from the screen.
 #   -SignedIn adds a read-only mail summary; those screens go to the model.
 #
 # Every request is spoken (Windows' own voice, as a WAV) and run with
@@ -41,6 +49,7 @@ param(
     [int]$Runs = 3,
     [string[]]$Only = @(),
     [int]$Seconds = 150,
+    [int]$LongSeconds = 300,
     [string]$Report = "",
     [string]$Examples = "$PSScriptRoot\..\..\target\release\examples"
 )
@@ -112,8 +121,11 @@ function New-Speech([string]$Text) {
 
 # Speak $Text to glide in $Mode. Returns the lines (time stamps taken off)
 # and the times: start, heard, first action, end.
-function Invoke-Glide([string]$Text, [string]$Mode, [string]$App = "") {
-    $argv = @("talk", "--wav", (New-Speech $Text), "--brain", $url, "--mode", $Mode, "--seconds", "$Seconds")
+# -Typed sends the request as text: for cases that measure the task, not
+# the hearing.
+function Invoke-Glide([string]$Text, [string]$Mode, [string]$App = "", [int]$For = $Seconds, [switch]$Typed) {
+    $request = if ($Typed) { @("--text", $Text) } else { @("talk", "--wav", (New-Speech $Text)) }
+    $argv = $request + @("--brain", $url, "--mode", $Mode, "--seconds", "$For")
     if ($Mode -eq "drive") { $argv += "--drive-consent" }
     if ($App) { $argv += @("--private", $App) }
     $start = Now
@@ -635,6 +647,102 @@ if ($Tier -contains "others") {
         $said = Get-Said $r
         Write-Result "Weather: read the temperature" $(if ($said -match "\d+\s*($([char]0xB0)|degree)") { "PASS" } else { "FAIL" }) "said: $said"
         Close-TopWindow "Weather*"
+    }
+}
+
+# ---- tier: long (tasks of many steps, to their limits) ------------------------
+
+# A run's steps and where their time went, from the step lines
+# `c_N ok=true (brain 2.3 s, here 0.4 s)`.
+function Get-Steps($Run) {
+    $steps = @($Run.Lines | Where-Object { $_ -match '^c_\d+ ok=' })
+    $brainS = 0.0; $hereS = 0.0
+    foreach ($step in $steps) {
+        if ($step -match '\(brain ([\d.]+) s, here ([\d.]+) s\)') { $brainS += [double]$Matches[1]; $hereS += [double]$Matches[2] }
+    }
+    $timedOut = [bool]($Run.Lines | Where-Object { $_ -match 'timed out' })
+    "{0} steps in {1:N0} s (brain {2:N1} s, here {3:N1} s){4}" -f $steps.Count, (($Run.End - $Run.Start) / 1000), $brainS, $hereS, $(if ($timedOut) { ", ran out of time" } else { "" })
+}
+# How many of $Milestones (patterns, in order) the fixture's record reached.
+function Get-Reached($Fixture, [string[]]$Milestones) {
+    # In order: each milestone must come after the one before it.
+    $events = @(Get-FixtureEvents $Fixture)
+    $reached = 0
+    $at = 0
+    foreach ($m in $Milestones) {
+        while ($at -lt $events.Count -and $events[$at] -notmatch $m) { $at++ }
+        if ($at -ge $events.Count) { break }
+        $reached++
+        $at++
+    }
+    return $reached
+}
+
+if ($Tier -contains "long") {
+    Add-Content $Report "`n## Long tasks, to their limits`n"
+
+    Case "long: three requests chained in one sentence" {
+        $fx = Start-Fixture
+        # A typed request starts at once: the fixture must be in front first.
+        Set-FixtureFocus $fx
+        $r = Invoke-Glide "Search for Jev and open the second result. Then search for Kale and open the third result. Then open the find bar." "drive" "glide_fixture" $LongSeconds -Typed
+        $milestones = @('searched query=(?i).*j\W*e\W*v', 'opened result=2', 'searched query=(?i).*k\W*a\W*l\W*e', 'opened result=3', 'find open')
+        $reached = Get-Reached $fx $milestones
+        Add-Content (Join-Path $work "glide.log") ("fixture events: " + ((Get-FixtureEvents $fx) -join ' | '))
+        Stop-Fixture $fx
+        Write-Result "long: three requests chained in one sentence" $(if ($reached -eq $milestones.Count) { "PASS" } else { "FAIL" }) "$reached/$($milestones.Count) milestones; $(Get-Steps $r)"
+    }
+
+    Case "long: scroll to the end of the list and read the last row" {
+        $fx = Start-Fixture
+        # A typed request starts at once: the fixture must be in front first.
+        Set-FixtureFocus $fx
+        $r = Invoke-Glide "Scroll the list all the way to the bottom, then tell me what its last row says." "drive" "glide_fixture" $LongSeconds -Typed
+        $said = ($r.Lines | Where-Object { $_ -like 'say:*' -or $_ -like 'done:*' }) -join ' '
+        $scrolled = Get-FixtureEvents $fx | Where-Object { $_ -match 'scrolled top=(\d+)' } | ForEach-Object { [int]($_ -replace '.*top=', '') } | Measure-Object -Maximum
+        Stop-Fixture $fx
+        $passed = $said -match '(?i)row\s*100\b'
+        Write-Result "long: scroll to the end of the list and read the last row" $(if ($passed) { "PASS" } else { "FAIL" }) "furthest top row $($scrolled.Maximum); said '$said'; $(Get-Steps $r)"
+    }
+
+    Case "long: eight searches in a row (past 10 model turns)" {
+        $fx = Start-Fixture
+        # A typed request starts at once: the fixture must be in front first.
+        Set-FixtureFocus $fx
+        $words = "apple", "bread", "coffee", "dates", "eggs", "figs", "grapes", "honey"
+        $r = Invoke-Glide ("One at a time, search for each of these words, pressing the Search button after each one: " + ($words -join ", ") + ".") "drive" "glide_fixture" $LongSeconds -Typed
+        $done = @($words | Where-Object { $w = $_; Get-FixtureEvents $fx | Where-Object { $_ -match "searched query=(?i)\W*$w\W*$" } })
+        Stop-Fixture $fx
+        # The whole query, so a box that kept its old text ("applebread")
+        # is no search for bread. The limit is the finding: how many fit.
+        Write-Result "long: eight searches in a row (past 10 model turns)" $(if ($done.Count -eq $words.Count) { "PASS" } else { "FAIL" }) "$($done.Count)/$($words.Count) searches; $(Get-Steps $r)"
+    }
+}
+
+# ---- tier: live (Live mode, preview) ------------------------------------------
+
+if ($Tier -contains "live") {
+    Add-Content $Report "`n## Live mode (preview)`n"
+
+    Case "live: a spoken question answered from the screen (Guide)" {
+        $fx = Start-Fixture
+        $out = Join-Path $work "live-out.txt"
+        $argv = @("live", "--brain", $url, "--mode", "guide", "--private", "glide_fixture", "--wav", ("`"" + (New-Speech "What does the label just under the search field say? Answer in one short sentence.") + "`""))
+        $start = Now
+        $live = Start-Process $exe -ArgumentList $argv -RedirectStandardOutput $out -RedirectStandardError (Join-Path $work "live-err.txt") -PassThru -WindowStyle Hidden
+        $answer = $null
+        for ($i = 0; $i -lt 60 -and -not $answer; $i++) {
+            Start-Sleep -Milliseconds 500
+            $answer = Get-Content $out -ErrorAction SilentlyContinue | Where-Object { $_ -like 'glide:*' } | Select-Object -First 1
+        }
+        $took = ((Now) - $start) / 1000
+        Stop-Process -Id $live.Id -Force -ErrorAction SilentlyContinue
+        Stop-Fixture $fx
+        # Into glide.log, which the privacy checks read.
+        foreach ($f in $out, (Join-Path $work "live-err.txt")) { Get-Content $f -ErrorAction SilentlyContinue | Add-Content (Join-Path $work "glide.log") }
+        $heard = Get-Content $out -ErrorAction SilentlyContinue | Where-Object { $_ -like 'you:*' } | Select-Object -First 1
+        $passed = $answer -match '(?i)no search yet'
+        Write-Result "live: a spoken question answered from the screen (Guide)" $(if ($passed) { "PASS" } else { "FAIL" }) ("{0}; {1}; answered {2:N1} s after the start" -f $heard, $answer, $took)
     }
 }
 
