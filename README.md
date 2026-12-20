@@ -64,7 +64,10 @@ bundled brain.
 - **Hear the answer:** glide says its replies aloud in Windows' own voice
   ("Alex sent it"). Turn it off with **Say glide's replies aloud** in
   the tray menu.
-- **Pick the model:** right-click the icon, **Model**: OpenAI, Anthropic,
+- **Pick the model and paste its key:** right-click the icon, **Model**,
+  **Model and key...**: choose the provider, type the model (or keep its
+  default) and paste the key. The key goes to Windows Credential Manager and
+  the brain restarts with it. Or pick from the **Model** menu: OpenAI, Anthropic,
   Gemini, OpenRouter, DeepSeek, Ollama (on this PC, no key) or the offline
   Demo, as in Freefall for Mac. A provider is offered when its key is saved in
   glide (`glide key set OPENAI_API_KEY`, kept in Windows Credential Manager)
