@@ -141,6 +141,11 @@ fn refusal_hint(events: &[plan::PlannedEvent]) -> Option<&'static str> {
     }
 }
 
+/// glide-win: receives the agent's voice in Live, PCM16 24 kHz mono.
+pub type VoiceSink = Box<dyn FnMut(&[u8])>;
+/// glide-win: receives each `live.*` event, its type and its data.
+pub type LiveSink = Box<dyn FnMut(&str, &Value)>;
+
 pub struct Client<T: Transport> {
     pub cfg: ClientConfig,
     t: T,
@@ -180,6 +185,10 @@ pub struct Client<T: Transport> {
     pub results: Vec<CommandResult>,
     /// Local Windows diagnostics, kept separate from the session log and wire results.
     refusals: Vec<InputRefusal>,
+    /// glide-win: Live mode's agent voice and events, when set.
+    voice_sink: Option<VoiceSink>,
+    live_sink: Option<LiveSink>,
+    audio_seq: u32,
 }
 
 impl<T: Transport> Client<T> {
@@ -213,6 +222,9 @@ impl<T: Transport> Client<T> {
             labels: Vec::new(),
             results: Vec::new(),
             refusals: Vec::new(),
+            voice_sink: None,
+            live_sink: None,
+            audio_seq: 0,
         }
     }
 
@@ -449,6 +461,58 @@ impl<T: Transport> Client<T> {
         )
     }
 
+    /// glide-win: start Live mode with `provider` (the brain's choice when
+    /// None); `speak` asks for the agent's voice as well as transcripts.
+    pub fn live_start(&mut self, provider: Option<&str>, speak: bool) -> Result<(), String> {
+        let mut data = json!({ "speak": speak });
+        if let Some(provider) = provider {
+            data["provider"] = json!(provider);
+        }
+        self.send(ev::LIVE_START, &data)
+    }
+
+    /// glide-win: end Live mode; the session stays open.
+    pub fn live_stop(&mut self) -> Result<(), String> {
+        self.send(ev::LIVE_STOP, &json!({}))
+    }
+
+    /// glide-win: microphone audio for Live, PCM16 24 kHz mono.
+    pub fn send_audio(&mut self, pcm: &[u8]) -> Result<(), String> {
+        self.audio_seq = self.audio_seq.wrapping_add(1);
+        let frame = media::encode(MediaKind::AudioIn, self.now(), self.audio_seq, pcm);
+        self.t.send_binary(frame)
+    }
+
+    /// glide-win: where the agent's voice goes in Live; dropped when unset.
+    pub fn set_voice_sink(&mut self, sink: VoiceSink) {
+        self.voice_sink = Some(sink);
+    }
+
+    /// glide-win: where `live.state`, `live.transcript` and `live.activity` go.
+    pub fn set_live_sink(&mut self, sink: LiveSink) {
+        self.live_sink = Some(sink);
+    }
+
+    fn voice_arrived(&mut self, frame: &[u8]) {
+        if let (Some(sink), Ok((MediaKind::VoiceOut, _, _, pcm))) =
+            (self.voice_sink.as_mut(), media::decode(frame))
+        {
+            sink(pcm);
+        }
+    }
+
+    fn live_event(&mut self, event: &BrainEvent, text: &str) {
+        let (BrainEvent::Other(kind), Some(sink)) = (event, self.live_sink.as_mut()) else {
+            return;
+        };
+        if !kind.starts_with("live.") {
+            return;
+        }
+        if let Ok(envelope) = serde_json::from_str::<Value>(text) {
+            sink(kind, &envelope["data"]);
+        }
+    }
+
     /// Receive and handle at most one message, and carry on after a `wait`
     /// that is over. Returns early when a `wait` ends before `timeout`.
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
@@ -457,12 +521,16 @@ impl<T: Transport> Client<T> {
         let text = match self.t.recv(timeout)? {
             // Only when nothing has arrived: a stop already sent comes first.
             None => return self.run_queue().map(|_| None),
-            Some(Incoming::Binary(_)) => return Ok(None), // agent voice: not in this skeleton
+            Some(Incoming::Binary(frame)) => {
+                self.voice_arrived(&frame);
+                return Ok(None);
+            }
             Some(Incoming::Closed) => return Err(closed(self.t.close_reason())),
             Some(Incoming::Text(t)) => t,
         };
         let event = BrainEvent::parse(&text)?;
         self.handle(&event)?;
+        self.live_event(&event, &text);
         Ok(Some(event))
     }
 

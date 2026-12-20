@@ -138,7 +138,7 @@ fn open_default_microphone() -> Result<Stream, String> {
     }
 }
 
-fn brain_format() -> WAVEFORMATEX {
+pub(super) fn brain_format() -> WAVEFORMATEX {
     let block_align = BYTES_PER_SAMPLE as u16;
     WAVEFORMATEX {
         wFormatTag: WAVE_FORMAT_PCM as u16,

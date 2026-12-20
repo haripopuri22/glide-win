@@ -14,6 +14,7 @@ fn main() {
         Ok(Request::Mic { seconds, out }) => glide::mic_test::run(seconds, out),
         Ok(Request::Talk { speech, client }) => glide::run_talk::run(&speech, &client),
         Ok(Request::App { client }) => glide::run_app::run(&client),
+        Ok(Request::Live { args }) => glide::run_live::run(&args),
         Ok(Request::Mcp { python }) => glide::run_mcp::run(python),
         Ok(Request::Doctor) => glide::doctor::run(),
         Ok(Request::Key(action)) => glide::run_key::run(&action),

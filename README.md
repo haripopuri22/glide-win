@@ -71,6 +71,12 @@ Max plans cannot be the model: Freefall needs an API key.
   and app of your last task). Windows' own speech engine listens for the wake
   phrase offline; only what follows it is sent. Spoken requests queue (up to
   3) behind a running task.
+- **Live mode (preview):** a spoken conversation with a real-time model that
+  sees the screen, as in Freefall: `glide live --mode guide` (or
+  `--mode drive --drive-consent` to let it act), with `GEMINI_API_KEY`
+  saved. It answers aloud about a second after you stop talking and shows
+  both sides as text; Esc twice ends it. On speakers glide does not listen
+  while it speaks; with headphones, `--headphones` lets you talk over it.
 - **Follow-ups:** glide remembers your last six tasks for 30 minutes, so
   "reply to that one" works after "find the latest mail from Alex".
 - **Hear the answer:** replies are said aloud in Windows' own voice; turn it
@@ -121,6 +127,7 @@ glide mic                                      # check the microphone
 glide key set OPENAI_API_KEY                   # save a key (pasted, not shown); key list, key forget NAME
 glide app --brain ws://127.0.0.1:PORT/v1/session   # stay connected for other agents
 glide mcp                                      # Freefall's MCP server, for Claude Code
+glide live --mode guide                        # Live mode (preview): talk, it sees the screen
 glide --version
 ```
 

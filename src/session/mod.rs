@@ -11,6 +11,8 @@ pub mod editable_documents;
 pub mod focus;
 pub mod frame_clock;
 pub mod fresh_capture;
+#[cfg(windows)]
+pub mod live;
 pub mod long_scroll;
 pub mod open_app;
 pub mod options;

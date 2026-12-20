@@ -13,7 +13,7 @@ use freefall_client_core::transport::{Incoming, Transport};
 use serde_json::{Value, json};
 
 /// What glide shows the user: the step's summary and how long they have.
-pub type Ask = Box<dyn FnMut(&str, Duration) -> bool>;
+pub type Ask = Box<dyn FnMut(&str, Duration) -> bool + Send>;
 
 /// A transport that answers the brain's confirmations by asking the user,
 /// and passes everything else through.

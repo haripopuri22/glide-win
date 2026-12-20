@@ -51,6 +51,19 @@ pub fn stay(a: &Args, mut output: impl FnMut(String)) -> Result<(), String> {
     stay_connected(&mut client, FRAME_EVERY, || true, output)
 }
 
+/// Talk with a Live model (`glide live`), in the mode and scope given,
+/// until Live ends or Esc twice.
+pub fn live(
+    options: &TaskOptions,
+    choice: &super::live::LiveChoice,
+    show: impl FnMut(String),
+    mut output: impl FnMut(String),
+) -> Result<(), String> {
+    let (mut client, connection, _session) =
+        start(&options.client, options.drive_consent, &mut output)?;
+    super::live::converse(&mut client, connection, choice, show, output)
+}
+
 type Connection = Shared<Confirming<OwnerProof<Threaded>>>;
 
 /// A started session with a first frame sent: the client, its connection,
