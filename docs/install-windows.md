@@ -78,8 +78,7 @@ starts its brain, Freefall's, and the icon says when the brain is ready.
    scripted model with no key and no network. Then left-click the icon, type
    anything, and press **Run**: a **dry run** plans each step on your real
    screen and clicks nothing.
-2. **Add a model key.** Right-click the icon, **Model**, **Model and
-   key...**: pick the provider (OpenAI, Anthropic, Gemini, OpenRouter,
+2. **Add a model key.** Right-click the icon, **Model and key...**: pick the provider (OpenAI, Anthropic, Gemini, OpenRouter,
    DeepSeek, or Ollama on this PC with no key), keep or change the model,
    paste the key and press **Save**. glide keeps the key in Windows
    Credential Manager (this PC, your Windows account only), hands it only to
