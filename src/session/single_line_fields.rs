@@ -18,6 +18,9 @@
 //! the Mac, where focusing a one-line field selects what it holds. Upstream
 //! adds the text to what is there, so a second search typed into the same
 //! box read "applebread", and the model retried until its turns ran out.
+//! Focusing one (`press #N`, `focus #N`) selects what it holds too, so a
+//! plain `type` or a paste after it replaces the text: a Win32 Edit leaves
+//! its caret at the start and may not take Ctrl+A.
 
 use freefall_client_core::backend::{Accessibility, AxAction};
 use freefall_client_core::privacy::{AxNode, TargetBinding};
@@ -39,9 +42,15 @@ pub struct NativeEdit {
     pub window: isize,
 }
 
-pub type FindEdits = Box<dyn FnMut(TargetBinding) -> Vec<NativeEdit>>;
-/// Sets the text of the Edit window given by its handle.
-pub type SetText = Box<dyn FnMut(isize, &str) -> Result<(), String>>;
+/// The target's native one-line Edit windows, and what is done to them.
+pub trait NativeEdits {
+    /// The target's visible, writable, one-line Edits, password boxes left out.
+    fn find(&mut self, target: TargetBinding) -> Vec<NativeEdit>;
+    /// Set the text of the Edit `window`.
+    fn set_text(&mut self, window: isize, text: &str) -> Result<(), String>;
+    /// Select all the text of the Edit `window`, as focusing it on the Mac does.
+    fn select_all(&mut self, window: isize);
+}
 
 /// How upstream refuses to focus in Background mode.
 const BACKGROUND_FOCUS: &str = "background_focus";
@@ -51,18 +60,16 @@ type Listed = ([i64; 4], String, isize);
 
 pub struct SingleLineFields {
     inner: Box<dyn Accessibility>,
-    find_edits: FindEdits,
-    set_text: SetText,
+    edits: Box<dyn NativeEdits>,
     /// The edits the last tree listed as textfields.
     listed: Vec<Listed>,
 }
 
 impl SingleLineFields {
-    pub fn new(inner: Box<dyn Accessibility>, find_edits: FindEdits, set_text: SetText) -> Self {
+    pub fn new(inner: Box<dyn Accessibility>, edits: Box<dyn NativeEdits>) -> Self {
         Self {
             inner,
-            find_edits,
-            set_text,
+            edits,
             listed: Vec::new(),
         }
     }
@@ -87,7 +94,9 @@ impl Accessibility for SingleLineFields {
         let mut nodes = self.inner.tree(target, region, frame)?;
         self.listed.clear();
         if has_field(&nodes) {
-            self.listed = (self.find_edits)(target)
+            self.listed = self
+                .edits
+                .find(target)
                 .into_iter()
                 .map(|e| {
                     (
@@ -130,8 +139,13 @@ impl Accessibility for SingleLineFields {
                 {
                     return Err(why);
                 }
-                (self.set_text)(window, text)?;
+                self.edits.set_text(window, text)?;
                 Ok("ax-value")
+            }
+            (AxAction::Focus | AxAction::Press, Some(window)) => {
+                let via = self.inner.act(target, &as_read, action)?;
+                self.edits.select_all(window);
+                Ok(via)
             }
             _ => self.inner.act(target, &as_read, action),
         }
@@ -162,11 +176,11 @@ fn is_native_edit(node: &AxNode, edits: &[([i64; 4], String)]) -> bool {
 }
 
 #[cfg(windows)]
-pub use windows_impl::{set_edit_text, single_line_edits};
+pub use windows_impl::Win32Edits;
 
 #[cfg(windows)]
 mod windows_impl {
-    use super::NativeEdit;
+    use super::{NativeEdit, NativeEdits};
     use freefall_client_core::privacy::TargetBinding;
     use freefall_windows::win::probe;
     use freefall_windows::winlist;
@@ -182,9 +196,51 @@ mod windows_impl {
     const ES_READONLY: u32 = 0x0800;
     const EM_GETPASSWORDCHAR: u32 = 0x00D2;
 
+    /// The target's Edit windows, through Win32.
+    pub struct Win32Edits;
+
+    impl NativeEdits for Win32Edits {
+        fn find(&mut self, target: TargetBinding) -> Vec<NativeEdit> {
+            single_line_edits(target)
+        }
+
+        fn set_text(&mut self, window: isize, text: &str) -> Result<(), String> {
+            set_edit_text(window, text)
+        }
+
+        fn select_all(&mut self, window: isize) {
+            // EM_SETSEL 0, -1. Nothing is lost if it is not taken: the
+            // field keeps its focus and its text.
+            let _ = send(HWND(window as *mut _), EM_SETSEL, 0, -1);
+        }
+    }
+
+    const EM_SETSEL: u32 = 0x00B1;
+
+    /// Send `message`, giving up on a hung window. The result if it was handled.
+    fn send(window: HWND, message: u32, wparam: usize, lparam: isize) -> Option<usize> {
+        let mut result = 0usize;
+        // SAFETY: plain values, or a pointer the caller keeps alive for the
+        // call, which returns once the window handled it or the timeout passed.
+        let sent = unsafe {
+            SendMessageTimeoutW(
+                window,
+                message,
+                WPARAM(wparam),
+                LPARAM(lparam),
+                SMTO_ABORTIFHUNG,
+                SEND_TIMEOUT_MS,
+                Some(&mut result),
+            )
+        };
+        (sent.0 != 0).then_some(result)
+    }
+
+    const SEND_TIMEOUT_MS: u32 = 2_000;
+
     /// The target's visible single-line Edit windows, read from its own
     /// windows only. Nothing on failure: its fields stay fields.
-    pub fn single_line_edits(target: TargetBinding) -> Vec<NativeEdit> {
+    fn single_line_edits(target: TargetBinding) -> Vec<NativeEdit> {
         let mut found: Vec<NativeEdit> = Vec::new();
         for (hwnd, _) in winlist::paint_order(&probe::windows(), target) {
             let (pid, root) = probe::owner_of(probe::hwnd(hwnd));
@@ -249,50 +305,25 @@ mod windows_impl {
             if style & (ES_MULTILINE | ES_PASSWORD | ES_READONLY) != 0 {
                 return false;
             }
-            let mut masked = 0usize;
-            let asked = SendMessageTimeoutW(
-                window,
-                EM_GETPASSWORDCHAR,
-                WPARAM(0),
-                LPARAM(0),
-                SMTO_ABORTIFHUNG,
-                SET_TEXT_TIMEOUT_MS,
-                Some(&mut masked),
-            );
-            asked.0 != 0 && masked == 0
         }
+        send(window, EM_GETPASSWORDCHAR, 0, 0) == Some(0)
     }
 
     /// Set an Edit window's text, as the user's typing would end up: the
     /// app hears it change (EN_CHANGE). Windows carries the text across
     /// processes for WM_SETTEXT. Checked again first: the app may have
     /// made it a password box or read-only since it was listed.
-    pub fn set_edit_text(window: isize, text: &str) -> Result<(), String> {
-        if !is_plain_edit(HWND(window as *mut _)) {
+    fn set_edit_text(window: isize, text: &str) -> Result<(), String> {
+        let window = HWND(window as *mut _);
+        if !is_plain_edit(window) {
             return Err("type_failed: the field is no longer a plain one-line box".into());
         }
         let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
-        let mut result = 0usize;
-        // SAFETY: `wide` outlives the call, which returns once the target
-        // handled the message or the timeout passed.
-        let sent = unsafe {
-            SendMessageTimeoutW(
-                HWND(window as *mut _),
-                WM_SETTEXT,
-                WPARAM(0),
-                LPARAM(wide.as_ptr() as isize),
-                SMTO_ABORTIFHUNG,
-                SET_TEXT_TIMEOUT_MS,
-                Some(&mut result),
-            )
-        };
-        if sent.0 == 0 || result == 0 {
-            return Err("type_failed: the field did not take the text".into());
+        match send(window, WM_SETTEXT, 0, wide.as_ptr() as isize) {
+            Some(taken) if taken != 0 => Ok(()),
+            _ => Err("type_failed: the field did not take the text".into()),
         }
-        Ok(())
     }
-
-    const SET_TEXT_TIMEOUT_MS: u32 = 2_000;
 
     fn is_edit_class(window: HWND) -> bool {
         let mut class = [0u16; 8];
@@ -368,10 +399,25 @@ mod tests {
         assert_eq!(marked(document), "document");
     }
 
-    /// The roles upstream was asked to act on.
-    struct Records(std::rc::Rc<std::cell::RefCell<Vec<String>>>);
+    use std::cell::RefCell;
+    use std::rc::Rc;
 
-    impl Accessibility for Records {
+    const TARGET: TargetBinding = TargetBinding {
+        pid: 7,
+        start_time: 1,
+    };
+    const WINDOW: isize = 42;
+
+    /// What upstream and the Edit windows were asked to do, in order.
+    type Done = Rc<RefCell<Vec<String>>>;
+
+    /// Upstream: records the role it acts on, or refuses as `refusal` says.
+    struct Upstream {
+        done: Done,
+        refusal: Option<&'static str>,
+    }
+
+    impl Accessibility for Upstream {
         fn tree(
             &mut self,
             _: TargetBinding,
@@ -387,146 +433,132 @@ mod tests {
             element: &AxElement,
             _: &AxAction,
         ) -> Result<&'static str, String> {
-            self.0.borrow_mut().push(element.role.clone());
-            Ok("ax")
+            if let Some(refusal) = self.refusal {
+                return Err(refusal.into());
+            }
+            self.done
+                .borrow_mut()
+                .push(format!("upstream {}", element.role));
+            Ok("ax-focus")
+        }
+    }
+
+    /// One Edit at `RECT`, control number 1.
+    struct OneEdit(Done);
+
+    impl NativeEdits for OneEdit {
+        fn find(&mut self, _: TargetBinding) -> Vec<NativeEdit> {
+            vec![NativeEdit {
+                rect: [10.0, 20.0, 200.0, 24.0],
+                control_id: 1,
+                window: WINDOW,
+            }]
+        }
+
+        fn set_text(&mut self, window: isize, text: &str) -> Result<(), String> {
+            self.0.borrow_mut().push(format!("set {window} {text}"));
+            Ok(())
+        }
+
+        fn select_all(&mut self, window: isize) {
+            self.0.borrow_mut().push(format!("select {window}"));
+        }
+    }
+
+    /// The fields over one Edit, its tree read, and what they did.
+    fn listed(refusal: Option<&'static str>) -> (SingleLineFields, Done) {
+        let done = Done::default();
+        let upstream = Upstream {
+            done: Rc::clone(&done),
+            refusal,
+        };
+        let mut fields =
+            SingleLineFields::new(Box::new(upstream), Box::new(OneEdit(Rc::clone(&done))));
+        let nodes = fields
+            .tree(TARGET, [0.0, 0.0, 800.0, 600.0], [800, 600])
+            .unwrap();
+        assert_eq!(nodes[0].role, TEXTFIELD);
+        (fields, done)
+    }
+
+    fn the_textfield() -> AxElement {
+        AxElement {
+            role: TEXTFIELD.into(),
+            id: Some("1".into()),
+            x: 10,
+            y: 20,
+            w: 200,
+            h: 24,
+            ..AxElement::default()
         }
     }
 
     #[test]
     fn a_textfield_is_acted_on_as_the_field_upstream_read() {
-        let target = TargetBinding {
-            pid: 7,
-            start_time: 1,
+        let (mut fields, done) = listed(None);
+        let elsewhere = AxElement {
+            x: 300,
+            ..the_textfield()
         };
-        let one = NativeEdit {
-            rect: [10.0, 20.0, 200.0, 24.0],
-            control_id: 1,
-            window: 42,
-        };
-        let acted = std::rc::Rc::default();
-        let upstream = Box::new(Records(std::rc::Rc::clone(&acted)));
-        let mut fields = SingleLineFields::new(
-            upstream,
-            Box::new(move |_| vec![one]),
-            Box::new(|_, _| Ok(())),
-        );
-        let nodes = fields
-            .tree(target, [0.0, 0.0, 800.0, 600.0], [800, 600])
-            .unwrap();
-        assert_eq!(nodes[0].role, TEXTFIELD);
-        let element = AxElement {
-            role: TEXTFIELD.into(),
-            ..AxElement::default()
-        };
-        fields.act(target, &element, &AxAction::Press).unwrap();
-        assert_eq!(*acted.borrow(), [FIELD]);
+        fields.act(TARGET, &elsewhere, &AxAction::Press).unwrap();
+        assert_eq!(*done.borrow(), ["upstream field"]);
     }
 
     #[test]
     fn typing_into_a_textfield_leaves_exactly_that_text() {
-        let target = TargetBinding {
-            pid: 7,
-            start_time: 1,
-        };
-        let one = NativeEdit {
-            rect: [10.0, 20.0, 200.0, 24.0],
-            control_id: 1,
-            window: 42,
-        };
-        let acted = std::rc::Rc::default();
-        let upstream = Box::new(Records(std::rc::Rc::clone(&acted)));
-        let set: std::rc::Rc<std::cell::RefCell<Vec<(isize, String)>>> = std::rc::Rc::default();
-        let into = std::rc::Rc::clone(&set);
-        let mut fields = SingleLineFields::new(
-            upstream,
-            Box::new(move |_| vec![one]),
-            Box::new(move |window, text| {
-                into.borrow_mut().push((window, text.to_string()));
-                Ok(())
-            }),
-        );
-        fields
-            .tree(target, [0.0, 0.0, 800.0, 600.0], [800, 600])
-            .unwrap();
-        let element = AxElement {
-            role: TEXTFIELD.into(),
-            id: Some("1".into()),
-            x: 10,
-            y: 20,
-            w: 200,
-            h: 24,
-            ..AxElement::default()
-        };
+        let (mut fields, done) = listed(None);
         let via = fields
-            .act(target, &element, &AxAction::Insert("bread".into()))
+            .act(TARGET, &the_textfield(), &AxAction::Insert("bread".into()))
             .unwrap();
         assert_eq!(via, "ax-value");
-        assert_eq!(*set.borrow(), [(42, "bread".to_string())]);
         assert_eq!(
-            *acted.borrow(),
-            [FIELD],
-            "focused first, as upstream's field"
+            *done.borrow(),
+            ["upstream field", "set 42 bread"],
+            "focused first"
         );
-        let elsewhere = AxElement { x: 300, ..element };
-        fields
-            .act(target, &elsewhere, &AxAction::Insert("x".into()))
-            .unwrap();
-        assert_eq!(set.borrow().len(), 1, "an element not listed goes upstream");
     }
 
-    /// Upstream refusing to focus, as `refusal` says.
-    struct Refuses(&'static str);
+    #[test]
+    fn an_element_not_listed_is_typed_into_by_upstream() {
+        let (mut fields, done) = listed(None);
+        let elsewhere = AxElement {
+            x: 300,
+            ..the_textfield()
+        };
+        fields
+            .act(TARGET, &elsewhere, &AxAction::Insert("x".into()))
+            .unwrap();
+        assert_eq!(*done.borrow(), ["upstream field"]);
+    }
 
-    impl Accessibility for Refuses {
-        fn tree(
-            &mut self,
-            _: TargetBinding,
-            _: [f64; 4],
-            _: [u32; 2],
-        ) -> Result<Vec<AxNode>, String> {
-            Ok(vec![field(Some("1"), RECT)])
-        }
-
-        fn act(
-            &mut self,
-            _: TargetBinding,
-            _: &AxElement,
-            _: &AxAction,
-        ) -> Result<&'static str, String> {
-            Err(self.0.into())
+    #[test]
+    fn focusing_a_textfield_selects_what_it_holds() {
+        for action in [AxAction::Focus, AxAction::Press] {
+            let (mut fields, done) = listed(None);
+            assert_eq!(
+                fields.act(TARGET, &the_textfield(), &action),
+                Ok("ax-focus")
+            );
+            assert_eq!(*done.borrow(), ["upstream field", "select 42"]);
         }
     }
 
     #[test]
-    fn only_backgrounds_refusal_to_focus_is_passed_over() {
-        let target = TargetBinding {
-            pid: 7,
-            start_time: 1,
-        };
-        let element = AxElement {
-            role: TEXTFIELD.into(),
-            id: Some("1".into()),
-            x: 10,
-            y: 20,
-            w: 200,
-            h: 24,
-            ..AxElement::default()
-        };
-        let typed = |refusal: &'static str| {
-            let one = NativeEdit {
-                rect: [10.0, 20.0, 200.0, 24.0],
-                control_id: 1,
-                window: 42,
-            };
-            let mut fields = SingleLineFields::new(
-                Box::new(Refuses(refusal)),
-                Box::new(move |_| vec![one]),
-                Box::new(|_, _| Ok(())),
-            );
+    fn nothing_is_selected_when_focusing_fails() {
+        let (mut fields, done) = listed(Some("stale_target: gone"));
+        assert!(
             fields
-                .tree(target, [0.0, 0.0, 800.0, 600.0], [800, 600])
-                .unwrap();
-            fields.act(target, &element, &AxAction::Insert("x".into()))
+                .act(TARGET, &the_textfield(), &AxAction::Focus)
+                .is_err()
+        );
+        assert!(done.borrow().is_empty());
+    }
+
+    #[test]
+    fn only_backgrounds_refusal_to_focus_is_passed_over() {
+        let typed = |refusal| {
+            let (mut fields, _) = listed(Some(refusal));
+            fields.act(TARGET, &the_textfield(), &AxAction::Insert("x".into()))
         };
         assert_eq!(
             typed("background_focus: would steal the foreground"),
