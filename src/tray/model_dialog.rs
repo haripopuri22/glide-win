@@ -138,11 +138,28 @@ fn save() {
     let Some((model, key)) = with_dialog(|d| (text(d.model_box), text(d.key_box))) else {
         return;
     };
+    if provider.names_another_provider(&model) {
+        show_note(&format!(
+            "That model is another provider's: pick its provider above, or type a {} model.",
+            provider.name
+        ));
+        return;
+    }
     if let (Some(name), false) = (provider.keys.first(), key.trim().is_empty()) {
-        if let Err(e) = Vault::glide().save(name, &key) {
+        let saved = Vault::glide().save(name, &key);
+        // Out of the window once read, saved or not.
+        with_dialog(|d| {
+            // SAFETY: our own edit control.
+            let _ = unsafe { SetWindowTextW(d.key_box, &HSTRING::new()) };
+        });
+        if let Err(e) = saved {
             show_note(&format!("{name} was not saved: {e}"));
             return;
         }
+    }
+    if !provider.is_served() {
+        show_note("Ollama does not answer on this PC: start it (ollama.com), then Save.");
+        return;
     }
     if !provider.can_run(&crate::keys::has_key) {
         show_note(&format!(
@@ -151,8 +168,10 @@ fn save() {
         ));
         return;
     }
-    close();
-    super::shell::use_model(provider, provider.spec_for(&model));
+    match super::shell::use_model(provider, provider.spec_for(&model)) {
+        Ok(()) => close(),
+        Err(why) => show_note(why),
+    }
 }
 
 fn show_note(note: &str) {

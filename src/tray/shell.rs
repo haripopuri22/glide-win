@@ -897,20 +897,23 @@ fn switch_model(model: &'static Model) {
     if with_tray(|tray| tray.model == Some(model)).unwrap_or(true) {
         return;
     }
-    use_model(model, spec_for_switch(model));
+    if let Err(why) = use_model(model, spec_for_switch(model)) {
+        show_error(why);
+    }
 }
+
+pub(super) const BRAIN_STARTING: &str = "glide's brain is still starting: try again in a moment.";
 
 /// Save `spec` as the pick and restart the brain with it, and with any key
 /// saved meanwhile. Not while a brain is starting: one at a time.
-pub(super) fn use_model(model: &'static Model, spec: String) {
+pub(super) fn use_model(model: &'static Model, spec: String) -> Result<(), &'static str> {
     let Some((window, starting)) =
         with_tray(|tray| (tray.window, tray.status == BrainStatus::Starting))
     else {
-        return;
+        return Ok(());
     };
     if starting {
-        show_error("glide's brain is still starting: try again in a moment.");
-        return;
+        return Err(BRAIN_STARTING);
     }
     let saved = Settings::update(&settings_file(), |s| s.model = Some(spec.clone()));
     // Stop the old brain before the new one opens the log; its app session
@@ -937,6 +940,7 @@ pub(super) fn use_model(model: &'static Model, spec: String) {
             model.name
         ));
     }
+    Ok(())
 }
 
 /// Open a file with the app Windows uses for its type (Notepad for a log).
