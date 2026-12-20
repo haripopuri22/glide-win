@@ -742,7 +742,7 @@ fn show_menu(window: HWND) {
                 if current == Some(model) {
                     flags |= MF_CHECKED;
                 }
-                if !model.can_run(&has_key) {
+                if !model.can_run(&has_key) || !model.is_served() {
                     flags |= MF_GRAYED;
                 }
                 let _ = AppendMenuW(
@@ -852,13 +852,33 @@ fn show_menu(window: HWND) {
 }
 
 /// A model's menu line; one without its key says which to set.
-fn model_label(model: &Model) -> String {
-    match model.keys.first() {
-        Some(key) if !model.can_run(&has_key) => {
-            format!("{} (set {key}, then restart glide)", model.name)
-        }
-        _ => model.name.to_string(),
+/// A provider in the Model menu, with the model it would run.
+fn model_label(provider: &Model) -> String {
+    let spec = spec_for_switch(provider);
+    let model = spec
+        .split_once(':')
+        .map_or(provider.default_model, |(_, m)| m);
+    if !provider.is_served() {
+        return format!("{}: {model} (start Ollama first)", provider.name);
     }
+    match provider.keys.first() {
+        Some(key) if !provider.can_run(&has_key) => {
+            format!(
+                "{}: {model} (glide key set {key}, then restart glide)",
+                provider.name
+            )
+        }
+        _ => format!("{}: {model}", provider.name),
+    }
+}
+
+/// The provider's model picked before, if the saved pick is this
+/// provider's; else its default.
+fn spec_for_switch(provider: &Model) -> String {
+    Settings::load(&settings_file())
+        .model
+        .filter(|saved| Model::find(saved) == Some(provider))
+        .unwrap_or_else(|| provider.default_spec())
 }
 
 /// Save the choice and restart the brain with it.
@@ -872,19 +892,15 @@ fn switch_model(model: &'static Model) {
     if unchanged || starting {
         return;
     }
-    let spec = model.spec.to_string();
-    let saved = Settings::update(&settings_file(), |s| s.model = Some(spec));
+    let spec = spec_for_switch(model);
+    let saved = Settings::update(&settings_file(), |s| s.model = Some(spec.clone()));
     // Stop the old brain before the new one opens the log; its app session
     // goes with it and reconnects to the new one.
     with_tray(|tray| {
         tray.agents = None;
         tray.brain = None;
     });
-    let models = BrainModels::new(
-        Some(model.spec),
-        FreefallConfig::from_environment(),
-        &has_key,
-    );
+    let models = BrainModels::new(Some(&spec), FreefallConfig::from_environment(), &has_key);
     let brain_result = start_brain_in_background(window, models);
     with_tray(|tray| {
         tray.model = Some(model);

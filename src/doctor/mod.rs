@@ -200,33 +200,49 @@ fn model(facts: &Facts) -> Vec<Check> {
     let picked = facts.picked_model.as_deref();
     let usable = picked
         .and_then(Model::find)
-        .filter(|model| model.can_run(&tray_has));
+        .filter(|model| model.can_run(&tray_has) && model.is_served());
     let mut found: Vec<Check> = picked
         .filter(|_| usable.is_none())
         .map(|spec| dropped_pick(facts, spec))
         .into_iter()
         .collect();
     found.push(match usable {
-        Some(model) => Check::ok(format!(
-            "model: {} (picked in glide); its key is set",
-            model.name
-        )),
+        Some(model) => picked_check(model, picked.unwrap_or_default()),
         None if facts.freefall_config.sets_planner => {
             Check::ok("model: chosen by Freefall's own configuration")
         }
         None => match Model::first_that_can_run(&tray_has) {
-            model if model.keys.is_empty() && facts.has_key_since_glide_started() => Check::warn(
+            model if model.is_scripted() && facts.has_key_since_glide_started() => Check::warn(
                 "model: a model key was set after glide started, so only the offline demo runs",
                 RESTART_FIX,
             ),
-            model if model.keys.is_empty() => Check::warn(
+            model if model.is_scripted() => Check::warn(
                 "model: no model key is set, so only the offline demo runs",
                 set_key_fix(VOICE_KEY),
             ),
-            model => Check::ok(format!("model: {} (the first with a key)", model.name)),
+            model => Check::ok(format!(
+                "model: {} (the first with a key)",
+                model.default_spec()
+            )),
         },
     });
     found
+}
+
+/// The model picked in glide, which runs: one other than its provider's
+/// default is said, as a mistyped name fails only when a task runs.
+fn picked_check(provider: &Model, spec: &str) -> Check {
+    if spec == provider.default_spec() {
+        return Check::ok(format!("model: {spec} (picked in glide), ready"));
+    }
+    Check::warn(
+        format!(
+            "model: {spec} (picked in glide) is not {}'s usual {}",
+            provider.name, provider.default_model
+        ),
+        "if tasks fail, check the model's name with its provider, or pick the usual one: \
+         right-click glide's tray icon, Model",
+    )
 }
 
 /// Why the tray drops the model picked in glide.
@@ -237,7 +253,17 @@ fn dropped_pick(facts: &Facts, spec: &str) -> Check {
             "pick a model again: right-click glide's tray icon, Model",
         );
     };
-    let key = model.keys[0];
+    let Some(&key) = model.keys.first() else {
+        return Check::warn(
+            format!(
+                "model: {spec} is picked, but Ollama does not answer on this PC, so glide uses another model"
+            ),
+            format!(
+                "start Ollama (from ollama.com), run `ollama pull {}`, then restart glide",
+                spec.split_once(':').map_or(model.default_model, |(_, m)| m)
+            ),
+        );
+    };
     let place = |wanted| model.keys.iter().any(|k| facts.key(k) == wanted);
     let (where_set, fix) = if place(KeyPlace::SinceGlideStarted) {
         ("was set after glide started", RESTART_FIX.to_string())
@@ -486,12 +512,12 @@ mod tests {
             found[2]
         );
         assert!(
-            found[3].what.contains("OpenAI GPT-6 Luna"),
+            found[3].what.contains("openai:gpt-6-luna"),
             "{:?}",
             found[3]
         );
         let unknown = Facts {
-            picked_model: Some("openai:gpt-5-typo".into()),
+            picked_model: Some("nosuch:model".into()),
             ..healthy()
         };
         assert!(checks(&unknown)[2].what.contains("unknown to this glide"));

@@ -64,10 +64,12 @@ bundled brain.
 - **Hear the answer:** glide says its replies aloud in Windows' own voice
   ("Alex sent it"). Turn it off with **Say glide's replies aloud** in
   the tray menu.
-- **Pick the model:** right-click the icon, **Model**. A model is offered when
-  its key is saved in glide (`glide key set OPENAI_API_KEY`, kept in Windows
-  Credential Manager) or set in your environment (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
-  `GEMINI_API_KEY`, `OPENROUTER_API_KEY`); **Demo** runs offline. Speech is
+- **Pick the model:** right-click the icon, **Model**: OpenAI, Anthropic,
+  Gemini, OpenRouter, DeepSeek, Ollama (on this PC, no key) or the offline
+  Demo, as in Freefall for Mac. A provider is offered when its key is saved in
+  glide (`glide key set OPENAI_API_KEY`, kept in Windows Credential Manager)
+  or set in your environment (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
+  `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`). Speech is
   transcribed by OpenAI by default, so voice needs `OPENAI_API_KEY`.
 - **See where it acts:** before each click or keystroke a small ring shows
   the spot: orange for a click, blue for typing. It never takes the focus and

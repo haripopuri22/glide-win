@@ -92,9 +92,11 @@ starts its brain, Freefall's, and the icon says when the brain is ready.
    `[Environment]::SetEnvironmentVariable("OPENAI_API_KEY", "sk-...", "User")`.
 
    Then **Quit glide** from the tray menu and open it again from the Start
-   menu. The **Model** menu offers each model whose key is set:
-   `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` or
-   `OPENROUTER_API_KEY`. Speech is transcribed by OpenAI by default, so
+   menu. The **Model** menu offers each provider whose key is set:
+   `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`,
+   `OPENROUTER_API_KEY` or `DEEPSEEK_API_KEY`. **Ollama** needs no key: install
+   it from ollama.com, run `ollama pull qwen2.5vl:7b` (a model that can see
+   the screen), and pick it. Speech is transcribed by OpenAI by default, so
    talking needs `OPENAI_API_KEY` whatever the model.
 
 To try the same demo from a terminal:
