@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 460" role="img" aria-label="You speak or type to the glide tray app. Each task runs as a glide process that trades screenshots for commands with Freefall's brain, which asks your AI model; glide carries the commands out on Windows.">
+  <defs>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#30363d"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="760" height="460" rx="14" fill="#ffffff"/>
+  <g font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="13" fill="#1f2328">
+    <circle cx="70" cy="78" r="16" fill="none" stroke="#30363d" stroke-width="2"/>
+    <path d="M40 130c4-22 16-32 30-32s26 10 30 32" fill="none" stroke="#30363d" stroke-width="2"/>
+    <text x="70" y="154" text-anchor="middle" font-weight="700">You</text>
+    <text x="70" y="171" text-anchor="middle" font-size="12">speak or type</text>
+
+    <rect x="180" y="40" width="190" height="120" rx="8" fill="#e3f0f0" stroke="#30363d" stroke-width="1.5"/>
+    <text x="275" y="66" text-anchor="middle" font-weight="700">glide tray app</text>
+    <text x="275" y="86" text-anchor="middle" font-size="12">pop-up, modes, Model and key</text>
+    <text x="275" y="104" text-anchor="middle" font-size="12">Ctrl+Space, "Hey glide"</text>
+    <text x="275" y="122" text-anchor="middle" font-size="12">queue, memory, task log</text>
+    <text x="275" y="140" text-anchor="middle" font-size="12">replies said aloud</text>
+
+    <rect x="480" y="40" width="200" height="120" rx="8" fill="#ffffff" stroke="#0b5d63" stroke-width="2.5"/>
+    <text x="580" y="66" text-anchor="middle" font-weight="700" fill="#0b5d63">Freefall's brain</text>
+    <text x="580" y="86" text-anchor="middle" font-size="12">bundled Python, on this PC</text>
+    <text x="580" y="104" text-anchor="middle" font-size="12">plans each step</text>
+    <text x="580" y="122" text-anchor="middle" font-size="12">safety gate, speech to text</text>
+    <text x="580" y="140" text-anchor="middle" font-size="12">loopback WebSocket only</text>
+
+    <rect x="460" y="340" width="240" height="76" rx="38" fill="#ffffff" stroke="#30363d" stroke-width="1.5" stroke-dasharray="5 4"/>
+    <text x="580" y="372" text-anchor="middle" font-weight="700">Your AI model</text>
+    <text x="580" y="390" text-anchor="middle" font-size="12">OpenAI, Anthropic, Gemini,</text>
+    <text x="580" y="406" text-anchor="middle" font-size="12">OpenRouter, DeepSeek, Ollama</text>
+
+    <rect x="180" y="240" width="190" height="96" rx="8" fill="#e3f0f0" stroke="#30363d" stroke-width="1.5"/>
+    <text x="275" y="266" text-anchor="middle" font-weight="700">glide.exe, one per task</text>
+    <text x="275" y="286" text-anchor="middle" font-size="12">Freefall's client core</text>
+    <text x="275" y="304" text-anchor="middle" font-size="12">runs commands; Esc twice stops</text>
+    <text x="275" y="322" text-anchor="middle" font-size="12">proves it is your glide</text>
+
+    <rect x="30" y="384" width="310" height="56" rx="4" fill="#ffffff" stroke="#30363d" stroke-width="1.5"/>
+    <rect x="44" y="395" width="14" height="14" fill="#30363d"/><rect x="60" y="395" width="14" height="14" fill="#30363d"/>
+    <rect x="44" y="411" width="14" height="14" fill="#30363d"/><rect x="60" y="411" width="14" height="14" fill="#30363d"/>
+    <text x="90" y="408" font-weight="700">Windows</text>
+    <text x="90" y="426" font-size="12">screen, mouse, keyboard, UI Automation</text>
+
+    <g stroke="#30363d" stroke-width="1.6" fill="none">
+      <path d="M106 104H176" marker-end="url(#ah)"/>
+      <path d="M275 162V236" marker-end="url(#ah)"/>
+      <path d="M372 80H476" marker-end="url(#ah)"/>
+      <path d="M372 270C430 270 450 210 486 162" marker-end="url(#ah)"/>
+      <path d="M512 162C480 240 430 310 374 310" marker-end="url(#ah)"/>
+      <path d="M580 162V336" marker-end="url(#ah)" stroke="#0b5d63"/>
+      <path d="M240 338V380" marker-end="url(#ah)"/>
+      <path d="M310 380V340" marker-end="url(#ah)"/>
+    </g>
+    <text x="141" y="96" text-anchor="middle" font-size="12">request</text>
+    <text x="268" y="204" text-anchor="end" font-size="12">starts per task</text>
+    <text x="424" y="72" text-anchor="middle" font-size="12">starts once</text>
+    <text x="444" y="214" text-anchor="end" font-size="12">words + screenshots</text>
+    <text x="390" y="330" font-size="12">click, type, done</text>
+    <text x="590" y="252" font-size="12" fill="#0b5d63">what next?</text>
+    <text x="232" y="364" text-anchor="end" font-size="12">acts</text>
+    <text x="318" y="364" font-size="12">frames</text>
+  </g>
+</svg>

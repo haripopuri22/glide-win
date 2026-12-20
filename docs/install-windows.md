@@ -95,8 +95,9 @@ starts its brain, Freefall's, and the icon says when the brain is ready.
    saved one:
    `[Environment]::SetEnvironmentVariable("OPENAI_API_KEY", "sk-...", "User")`.
 
-   Then **Quit glide** from the tray menu and open it again from the Start
-   menu. The **Model** menu offers each provider whose key is set:
+   A key saved in the window is used at once. One saved from a terminal or
+   set in the environment reaches the brain after **Quit glide** and opening
+   glide again from the Start menu. The **Model** menu offers each provider whose key is set:
    `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`,
    `OPENROUTER_API_KEY` or `DEEPSEEK_API_KEY`. **Ollama** needs no key: install
    it from ollama.com, run `ollama pull qwen2.5vl:7b` (a model that can see
