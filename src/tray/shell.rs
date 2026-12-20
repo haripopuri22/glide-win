@@ -742,7 +742,7 @@ fn show_menu(window: HWND) {
                 if current == Some(model) {
                     flags |= MF_CHECKED;
                 }
-                if !model.can_run(&has_key) {
+                if !model.can_run(&has_key) || !model.is_served() {
                     flags |= MF_GRAYED;
                 }
                 let _ = AppendMenuW(
@@ -858,6 +858,9 @@ fn model_label(provider: &Model) -> String {
     let model = spec
         .split_once(':')
         .map_or(provider.default_model, |(_, m)| m);
+    if !provider.is_served() {
+        return format!("{}: {model} (start Ollama first)", provider.name);
+    }
     match provider.keys.first() {
         Some(key) if !provider.can_run(&has_key) => {
             format!(

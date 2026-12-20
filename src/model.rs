@@ -107,6 +107,17 @@ impl Model {
         format!("{}:{model}", self.vendor)
     }
 
+    /// Whether a provider served on this PC answers there: Ollama is
+    /// offered only while it runs. Others need no server here.
+    pub fn is_served(&self) -> bool {
+        if self.vendor != "ollama" {
+            return true;
+        }
+        OLLAMA.parse().is_ok_and(|address| {
+            std::net::TcpStream::connect_timeout(&address, OLLAMA_WAIT).is_ok()
+        })
+    }
+
     /// Replays a fixed script without looking at the screen.
     pub fn is_scripted(&self) -> bool {
         is_offline(self.vendor)
@@ -125,6 +136,15 @@ impl Model {
             .or_else(|| MODELS.iter().find(|model| model.is_scripted()))
             .expect("the demo is listed")
     }
+}
+
+/// Ollama's address, as Freefall's own default for the `ollama` vendor.
+const OLLAMA: &str = "127.0.0.1:11434";
+const OLLAMA_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// A planner served on this PC (Ollama).
+fn is_on_this_pc(spec: &str) -> bool {
+    spec.starts_with("ollama:")
 }
 
 /// Freefall's scripted models run offline (a spec, or its vendor alone).
@@ -196,7 +216,8 @@ impl BrainModels {
         freefall: FreefallConfig,
         has_key: &impl Fn(&str) -> bool,
     ) -> Option<String> {
-        let decider = if planner.is_some_and(is_offline) {
+        // A planner on this PC keeps the questions about the screen here too.
+        let decider = if planner.is_some_and(|spec| is_offline(spec) || is_on_this_pc(spec)) {
             LOCAL_DECIDER
         } else if freefall.sets_decider {
             return None;
@@ -334,6 +355,16 @@ mod tests {
         assert_eq!(with.decider.as_deref(), Some("openai:gpt-6-luna"));
         let without = BrainModels::new(Some("gemini:x"), UNCONFIGURED, &only(&[]));
         assert_eq!(without.decider.as_deref(), Some("local"));
+    }
+
+    #[test]
+    fn ollama_keeps_the_screen_questions_on_this_pc() {
+        let models = BrainModels::new(
+            Some("ollama:qwen2.5vl:7b"),
+            UNCONFIGURED,
+            &only(&["OPENAI_API_KEY"]),
+        );
+        assert_eq!(models.decider.as_deref(), Some("local"));
     }
 
     #[test]

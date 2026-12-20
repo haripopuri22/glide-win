@@ -73,7 +73,7 @@ pub fn brain_models(model: Option<&str>) -> BrainModels {
 fn picked_spec() -> Option<String> {
     let saved = Settings::load(&settings_file()).model?;
     Model::find(&saved)
-        .filter(|provider| provider.can_run(&has_key))
+        .filter(|provider| provider.can_run(&has_key) && provider.is_served())
         .map(|_| saved)
 }
 

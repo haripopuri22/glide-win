@@ -200,17 +200,14 @@ fn model(facts: &Facts) -> Vec<Check> {
     let picked = facts.picked_model.as_deref();
     let usable = picked
         .and_then(Model::find)
-        .filter(|model| model.can_run(&tray_has));
+        .filter(|model| model.can_run(&tray_has) && model.is_served());
     let mut found: Vec<Check> = picked
         .filter(|_| usable.is_none())
         .map(|spec| dropped_pick(facts, spec))
         .into_iter()
         .collect();
     found.push(match usable {
-        Some(model) => Check::ok(format!(
-            "model: {} (picked in glide); its key is set",
-            picked.unwrap_or(model.name)
-        )),
+        Some(model) => picked_check(model, picked.unwrap_or_default()),
         None if facts.freefall_config.sets_planner => {
             Check::ok("model: chosen by Freefall's own configuration")
         }
@@ -232,6 +229,22 @@ fn model(facts: &Facts) -> Vec<Check> {
     found
 }
 
+/// The model picked in glide, which runs: one other than its provider's
+/// default is said, as a mistyped name fails only when a task runs.
+fn picked_check(provider: &Model, spec: &str) -> Check {
+    if spec == provider.default_spec() {
+        return Check::ok(format!("model: {spec} (picked in glide), ready"));
+    }
+    Check::warn(
+        format!(
+            "model: {spec} (picked in glide) is not {}'s usual {}",
+            provider.name, provider.default_model
+        ),
+        "if tasks fail, check the model's name with its provider, or pick the usual one: \
+         right-click glide's tray icon, Model",
+    )
+}
+
 /// Why the tray drops the model picked in glide.
 fn dropped_pick(facts: &Facts, spec: &str) -> Check {
     let Some(model) = Model::find(spec) else {
@@ -241,7 +254,15 @@ fn dropped_pick(facts: &Facts, spec: &str) -> Check {
         );
     };
     let Some(&key) = model.keys.first() else {
-        return Check::ok(format!("model: {spec} needs no key"));
+        return Check::warn(
+            format!(
+                "model: {spec} is picked, but Ollama does not answer on this PC, so glide uses another model"
+            ),
+            format!(
+                "start Ollama (from ollama.com), run `ollama pull {}`, then restart glide",
+                spec.split_once(':').map_or(model.default_model, |(_, m)| m)
+            ),
+        );
     };
     let place = |wanted| model.keys.iter().any(|k| facts.key(k) == wanted);
     let (where_set, fix) = if place(KeyPlace::SinceGlideStarted) {
