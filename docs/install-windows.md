@@ -78,12 +78,18 @@ starts its brain, Freefall's, and the icon says when the brain is ready.
    scripted model with no key and no network. Then left-click the icon, type
    anything, and press **Run**: a **dry run** plans each step on your real
    screen and clicks nothing.
-2. **Add a model key.** glide reads keys from your environment and never
-   writes them anywhere. In PowerShell, for example:
+2. **Add a model key.** Save it in glide, which keeps it in Windows
+   Credential Manager (this PC, your Windows account only) and hands it only
+   to the brain, never to a file or log:
 
    ```powershell
-   [Environment]::SetEnvironmentVariable("OPENAI_API_KEY", "sk-...", "User")
+   & "$env:LOCALAPPDATA\Programs\glide\glide.exe" key set OPENAI_API_KEY   # paste the key; it is not shown
    ```
+
+   `glide key list` says which are saved; `glide key forget OPENAI_API_KEY`
+   removes one. A key set in your environment works too, and wins over a
+   saved one:
+   `[Environment]::SetEnvironmentVariable("OPENAI_API_KEY", "sk-...", "User")`.
 
    Then **Quit glide** from the tray menu and open it again from the Start
    menu. The **Model** menu offers each model whose key is set:

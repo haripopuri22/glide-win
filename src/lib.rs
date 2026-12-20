@@ -8,11 +8,13 @@
 pub mod brain;
 pub mod cli;
 pub mod doctor;
+pub mod keys;
 pub mod mic_test;
 pub mod model;
 pub mod overlay;
 pub mod run_app;
 pub mod run_brain;
+pub mod run_key;
 pub mod run_mcp;
 pub mod run_talk;
 pub mod run_typed;

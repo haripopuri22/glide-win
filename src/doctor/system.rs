@@ -61,7 +61,8 @@ fn speech_engine_ready() -> Result<(), String> {
 /// (what the tray gets), or only in this terminal's.
 fn key_place(name: &str) -> KeyPlace {
     let for_the_tray = has_value(HKEY_CURRENT_USER, "Environment", name)
-        || has_value(HKEY_LOCAL_MACHINE, SYSTEM_ENVIRONMENT, name);
+        || has_value(HKEY_LOCAL_MACHINE, SYSTEM_ENVIRONMENT, name)
+        || crate::keys::Vault::glide().read(name).is_some();
     match (for_the_tray, has_key_in_environment(name)) {
         (true, _) => KeyPlace::ForTheTray,
         (false, true) => KeyPlace::ThisTerminalOnly,

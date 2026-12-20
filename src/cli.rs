@@ -34,8 +34,17 @@ pub enum Request {
     Mcp {
         python: Option<PathBuf>,
     },
+    /// Save, forget or list the model keys glide keeps.
+    Key(KeyAction),
     /// Anything else goes to the Freefall Windows client unchanged.
     Client,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum KeyAction {
+    List,
+    Set(String),
+    Forget(String),
 }
 
 pub const BRAIN_USAGE: &str =
@@ -53,6 +62,9 @@ pub const DOCTOR_USAGE: &str = "usage: glide doctor";
 
 pub const MCP_USAGE: &str = "usage: glide mcp [--python PATH\\python.exe]";
 
+pub const KEY_USAGE: &str =
+    "usage: glide key (list | set NAME | forget NAME), e.g. glide key set OPENAI_API_KEY";
+
 pub fn parse(args: &[String]) -> Result<Request, String> {
     match args.first().map(String::as_str) {
         Some("--version" | "-V") if args.len() == 1 => Ok(Request::Version),
@@ -61,12 +73,23 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
         Some("talk") => parse_talk(&args[1..]),
         Some("mcp") => parse_mcp(&args[1..]),
         Some("doctor") if args.len() == 1 => Ok(Request::Doctor),
+        Some("key") => parse_key(&args[1..]),
         Some("doctor") => Err(DOCTOR_USAGE.to_string()),
         Some("app") => Ok(Request::App {
             client: args[1..].to_vec(),
         }),
         _ => Ok(Request::Client),
     }
+}
+
+fn parse_key(args: &[String]) -> Result<Request, String> {
+    let action = match args {
+        [list] if list == "list" => KeyAction::List,
+        [set, name] if set == "set" => KeyAction::Set(name.clone()),
+        [forget, name] if forget == "forget" => KeyAction::Forget(name.clone()),
+        _ => return Err(KEY_USAGE.to_string()),
+    };
+    Ok(Request::Key(action))
 }
 
 fn parse_brain(mut args: &[String]) -> Result<Request, String> {
@@ -152,6 +175,27 @@ fn parse_mic(mut args: &[String]) -> Result<Request, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_takes_list_set_or_forget_with_a_name() {
+        assert_eq!(
+            parse_words(&["key", "list"]),
+            Ok(Request::Key(KeyAction::List))
+        );
+        assert_eq!(
+            parse_words(&["key", "set", "OPENAI_API_KEY"]),
+            Ok(Request::Key(KeyAction::Set("OPENAI_API_KEY".into())))
+        );
+        assert_eq!(
+            parse_words(&["key", "forget", "GEMINI_API_KEY"]),
+            Ok(Request::Key(KeyAction::Forget("GEMINI_API_KEY".into())))
+        );
+        // Never the key itself on the command line.
+        assert_eq!(
+            parse_words(&["key", "set", "OPENAI_API_KEY", "sk-1"]),
+            Err(KEY_USAGE.to_string())
+        );
+    }
 
     fn parse_words(words: &[&str]) -> Result<Request, String> {
         parse(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>())

@@ -42,7 +42,8 @@ use super::popover;
 use super::status::{BrainStatus, failure_message};
 use super::talk_key::{self, HOTKEY_ID, KEYS, RELEASE_TIMER, Talked};
 use crate::brain::BrainProcess;
-use crate::model::{BrainModels, FreefallConfig, MODELS, Model, has_key_in_environment};
+use crate::keys::has_key;
+use crate::model::{BrainModels, FreefallConfig, MODELS, Model};
 use crate::run_brain;
 use crate::settings::{Settings, settings_file};
 use crate::voice::speaker;
@@ -451,7 +452,7 @@ fn take_talk_key(window: HWND, on: bool) -> String {
         talk_key: hold,
         keys: crate::doctor::tracked_names()
             .into_iter()
-            .filter(|name| crate::model::has_key_in_environment(name))
+            .filter(|name| has_key(name))
             .map(str::to_string)
             .collect(),
     }
@@ -741,7 +742,7 @@ fn show_menu(window: HWND) {
                 if current == Some(model) {
                     flags |= MF_CHECKED;
                 }
-                if !model.can_run(&has_key_in_environment) {
+                if !model.can_run(&has_key) {
                     flags |= MF_GRAYED;
                 }
                 let _ = AppendMenuW(
@@ -853,7 +854,7 @@ fn show_menu(window: HWND) {
 /// A model's menu line; one without its key says which to set.
 fn model_label(model: &Model) -> String {
     match model.keys.first() {
-        Some(key) if !model.can_run(&has_key_in_environment) => {
+        Some(key) if !model.can_run(&has_key) => {
             format!("{} (set {key}, then restart glide)", model.name)
         }
         _ => model.name.to_string(),
@@ -882,7 +883,7 @@ fn switch_model(model: &'static Model) {
     let models = BrainModels::new(
         Some(model.spec),
         FreefallConfig::from_environment(),
-        &has_key_in_environment,
+        &has_key,
     );
     let brain_result = start_brain_in_background(window, models);
     with_tray(|tray| {

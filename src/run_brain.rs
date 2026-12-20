@@ -10,7 +10,8 @@ use crate::brain::{
     BrainProcess, Endpoint, GLIDE_PORT, Launch, bundled_python, free_loopback_port,
     loopback_port_preferring,
 };
-use crate::model::{BrainModels, FreefallConfig, Model, has_key_in_environment};
+use crate::keys::has_key;
+use crate::model::{BrainModels, FreefallConfig, Model};
 use crate::session::owner::OwnerToken;
 use crate::settings::{Settings, settings_file};
 
@@ -61,16 +62,12 @@ pub fn run(python: Option<PathBuf>, model: Option<String>) -> i32 {
 /// tray if its key is still set; see `BrainModels::new` for the rest.
 pub fn brain_models(model: Option<&str>) -> BrainModels {
     let picked = model.or_else(|| picked_model().map(|picked| picked.spec));
-    BrainModels::new(
-        picked,
-        FreefallConfig::from_environment(),
-        &has_key_in_environment,
-    )
+    BrainModels::new(picked, FreefallConfig::from_environment(), &has_key)
 }
 
 fn picked_model() -> Option<&'static Model> {
     let saved = Settings::load(&settings_file()).model?;
-    Model::find(&saved).filter(|model| model.can_run(&has_key_in_environment))
+    Model::find(&saved).filter(|model| model.can_run(&has_key))
 }
 
 /// Start a brain with these models: the given Python, or the first one
