@@ -173,7 +173,7 @@ powershell -NoProfile -File tests\desktop\run.ps1 -Glide <folder with glide.exe>
 ```
 
 Two more tiers run on request: `-Tier long` pushes requests of many steps
-to their limits (chained requests, scrolling to the end, eight searches in a
+to their limits (typed: chained requests, scrolling to the end, eight searches in a
 row; results in [benchmarks/long-tasks.md](benchmarks/long-tasks.md)), and
 `-Tier live` asks Live mode a question about the fixture (needs
 `GEMINI_API_KEY`).
