@@ -46,10 +46,11 @@ pub struct NativeEdit {
 pub trait NativeEdits {
     /// The target's visible, writable, one-line Edits, password boxes left out.
     fn find(&mut self, target: TargetBinding) -> Vec<NativeEdit>;
-    /// Set the text of the Edit `window`.
-    fn set_text(&mut self, window: isize, text: &str) -> Result<(), String>;
-    /// Select all the text of the Edit `window`, as focusing it on the Mac does.
-    fn select_all(&mut self, window: isize);
+    /// Set the text of the target's Edit `window`, if it still is one.
+    fn set_text(&mut self, target: TargetBinding, window: isize, text: &str) -> Result<(), String>;
+    /// Select all the text of the target's Edit `window`, if it still is
+    /// one, as focusing it on the Mac does.
+    fn select_all(&mut self, target: TargetBinding, window: isize);
 }
 
 /// How upstream refuses to focus in Background mode.
@@ -139,13 +140,21 @@ impl Accessibility for SingleLineFields {
                 {
                     return Err(why);
                 }
-                self.edits.set_text(window, text)?;
+                self.edits.set_text(target, window, text)?;
                 Ok("ax-value")
             }
             (AxAction::Focus | AxAction::Press, Some(window)) => {
-                let via = self.inner.act(target, &as_read, action)?;
-                self.edits.select_all(window);
-                Ok(via)
+                // Selected after Background's refusal too: the selection
+                // needs no foreground, and the refusal still goes back.
+                let focused = self.inner.act(target, &as_read, action);
+                let select = match &focused {
+                    Ok(_) => true,
+                    Err(why) => why.starts_with(BACKGROUND_FOCUS),
+                };
+                if select {
+                    self.edits.select_all(target, window);
+                }
+                focused
             }
             _ => self.inner.act(target, &as_read, action),
         }
@@ -204,15 +213,34 @@ mod windows_impl {
             single_line_edits(target)
         }
 
-        fn set_text(&mut self, window: isize, text: &str) -> Result<(), String> {
+        fn set_text(
+            &mut self,
+            target: TargetBinding,
+            window: isize,
+            text: &str,
+        ) -> Result<(), String> {
+            let window = HWND(window as *mut _);
+            if !is_targets_plain_edit(window, target) {
+                return Err("type_failed: the field is no longer a plain one-line box".into());
+            }
             set_edit_text(window, text)
         }
 
-        fn select_all(&mut self, window: isize) {
+        fn select_all(&mut self, target: TargetBinding, window: isize) {
+            let window = HWND(window as *mut _);
             // EM_SETSEL 0, -1. Nothing is lost if it is not taken: the
             // field keeps its focus and its text.
-            let _ = send(HWND(window as *mut _), EM_SETSEL, 0, -1);
+            if is_targets_plain_edit(window, target) {
+                let _ = send(window, EM_SETSEL, 0, -1);
+            }
         }
+    }
+
+    /// Still the target's plain one-line Edit: the app may have closed it,
+    /// with its handle given to another window, or made it a password box
+    /// or read-only since it was listed.
+    fn is_targets_plain_edit(window: HWND, target: TargetBinding) -> bool {
+        probe::owner_of(window).0 == target.pid && is_plain_edit(window)
     }
 
     const EM_SETSEL: u32 = 0x00B1;
@@ -311,13 +339,8 @@ mod windows_impl {
 
     /// Set an Edit window's text, as the user's typing would end up: the
     /// app hears it change (EN_CHANGE). Windows carries the text across
-    /// processes for WM_SETTEXT. Checked again first: the app may have
-    /// made it a password box or read-only since it was listed.
-    fn set_edit_text(window: isize, text: &str) -> Result<(), String> {
-        let window = HWND(window as *mut _);
-        if !is_plain_edit(window) {
-            return Err("type_failed: the field is no longer a plain one-line box".into());
-        }
+    /// processes for WM_SETTEXT.
+    fn set_edit_text(window: HWND, text: &str) -> Result<(), String> {
         let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
         match send(window, WM_SETTEXT, 0, wide.as_ptr() as isize) {
             Some(taken) if taken != 0 => Ok(()),
@@ -455,12 +478,12 @@ mod tests {
             }]
         }
 
-        fn set_text(&mut self, window: isize, text: &str) -> Result<(), String> {
+        fn set_text(&mut self, _: TargetBinding, window: isize, text: &str) -> Result<(), String> {
             self.0.borrow_mut().push(format!("set {window} {text}"));
             Ok(())
         }
 
-        fn select_all(&mut self, window: isize) {
+        fn select_all(&mut self, _: TargetBinding, window: isize) {
             self.0.borrow_mut().push(format!("select {window}"));
         }
     }
@@ -541,6 +564,17 @@ mod tests {
             );
             assert_eq!(*done.borrow(), ["upstream field", "select 42"]);
         }
+    }
+
+    #[test]
+    fn a_textfield_background_cannot_focus_is_selected_all_the_same() {
+        let refusal = "background_focus: would steal the foreground";
+        let (mut fields, done) = listed(Some(refusal));
+        assert_eq!(
+            fields.act(TARGET, &the_textfield(), &AxAction::Focus),
+            Err(refusal.into())
+        );
+        assert_eq!(*done.borrow(), ["select 42"]);
     }
 
     #[test]
