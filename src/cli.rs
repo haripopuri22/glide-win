@@ -28,6 +28,10 @@ pub enum Request {
     App {
         client: Vec<String>,
     },
+    /// Talk with a Live model that sees the screen.
+    Live {
+        args: Vec<String>,
+    },
     /// What is missing for glide to work here, and how to fix it.
     Doctor,
     /// Freefall's MCP server over stdio, pointed at glide's brain.
@@ -58,6 +62,8 @@ pub const TALK_USAGE: &str = "usage: glide talk (--wav FILE.wav | --record SECON
 
 pub const APP_USAGE: &str = "usage: glide app [--brain URL] [--mode M] [--private APP]";
 
+pub const LIVE_USAGE: &str = "usage: glide live [--model gemini-live:gemini-live-1] [--headphones] [--wav FILE.wav] [--brain URL] [--mode guide | --mode drive --drive-consent] [--private APP]";
+
 pub const DOCTOR_USAGE: &str = "usage: glide doctor";
 
 pub const MCP_USAGE: &str = "usage: glide mcp [--python PATH\\python.exe]";
@@ -75,6 +81,9 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
         Some("doctor") if args.len() == 1 => Ok(Request::Doctor),
         Some("key") => parse_key(&args[1..]),
         Some("doctor") => Err(DOCTOR_USAGE.to_string()),
+        Some("live") => Ok(Request::Live {
+            args: args[1..].to_vec(),
+        }),
         Some("app") => Ok(Request::App {
             client: args[1..].to_vec(),
         }),

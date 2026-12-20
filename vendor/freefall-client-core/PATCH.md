@@ -30,3 +30,12 @@ contributors), from https://github.com/walidboulanouar/freefall at rev
 Everything else is upstream's code as it was. `Cargo.toml` spells out the
 workspace values it inherited. glide-win builds against this copy through
 `[patch]` in its own Cargo.toml; drop it once upstream has a launcher.
+
+## Live mode (glide-win)
+
+`session.rs`: `Client::live_start(provider, speak)` and `live_stop()` send
+`live.start` / `live.stop`; `send_audio(pcm)` sends microphone audio as media
+kind 2; `set_voice_sink` receives the agent's voice (media kind 3, which the
+skeleton dropped) and `set_live_sink` each `live.*` event with its data
+(`BrainEvent::Other` keeps only the type). `VoiceSink` and `LiveSink` are
+exported from `lib.rs`.

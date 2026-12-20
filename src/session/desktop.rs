@@ -25,7 +25,7 @@ use super::owner::{OwnerProof, OwnerToken};
 use super::safe_typing::{SafeTyping, typing_refused};
 use super::single_line_fields::{self, SingleLineFields};
 use super::task::{Ask, Shared, run_task, stay_connected};
-use super::threaded::Threaded;
+use super::threaded::{MediaSender, Threaded};
 use crate::brain::announced_owner;
 use crate::overlay::{Overlay, ShowingInput};
 
@@ -38,7 +38,7 @@ const FRAME_EVERY: Duration = Duration::from_secs(1);
 /// Run `ask` as one task, with the client's own options (`--brain`,
 /// `--mode`, `--private`, `--seconds`) and Drive consent.
 pub fn run(options: &TaskOptions, ask: Ask, mut output: impl FnMut(String)) -> Result<(), String> {
-    let (mut client, mut connection, session) =
+    let (mut client, mut connection, session, _) =
         start(&options.client, options.drive_consent, &mut output)?;
     let budget = Duration::from_secs(options.client.seconds);
     run_task(&mut client, &mut connection, &session, ask, budget, output)
@@ -47,19 +47,32 @@ pub fn run(options: &TaskOptions, ask: Ask, mut output: impl FnMut(String)) -> R
 /// Stay the brain's app (`glide app`) until Esc twice or the brain closes,
 /// so other agents can work through it; `--seconds` does not apply.
 pub fn stay(a: &Args, mut output: impl FnMut(String)) -> Result<(), String> {
-    let (mut client, _connection, _session) = start(a, false, &mut output)?;
+    let (mut client, _connection, _session, _) = start(a, false, &mut output)?;
     stay_connected(&mut client, FRAME_EVERY, || true, output)
+}
+
+/// Talk with a Live model (`glide live`), in the mode and scope given,
+/// until Live ends or Esc twice.
+pub fn live(
+    options: &TaskOptions,
+    choice: &super::live::LiveChoice,
+    show: impl FnMut(String),
+    mut output: impl FnMut(String),
+) -> Result<(), String> {
+    let (mut client, _connection, _session, media) =
+        start(&options.client, options.drive_consent, &mut output)?;
+    super::live::converse(&mut client, media, choice, show, output)
 }
 
 type Connection = Shared<Confirming<OwnerProof<Threaded>>>;
 
 /// A started session with a first frame sent: the client, its connection,
-/// and the session id. `drive_consent` is the user's explicit yes to Drive.
+/// the session id, and a sender of media frames for Live's microphone. `drive_consent` is the user's explicit yes to Drive.
 fn start(
     a: &Args,
     drive_consent: bool,
     output: &mut impl FnMut(String),
-) -> Result<(Client<Connection>, Connection, String), String> {
+) -> Result<(Client<Connection>, Connection, String, MediaSender), String> {
     eprintln!("{}", disclosure(a));
     if a.mode == Mode::Drive {
         eprintln!("{DRIVE_WARNING}");
@@ -134,6 +147,7 @@ fn start(
     }
     // Read all the time, so the brain's pings are answered mid-step.
     let transport = Threaded::new(WsTransport::connect(&a.brain, CONNECT)?);
+    let media = transport.media_sender();
     let proven = OwnerProof::new(transport, owner_token(&a.brain)?);
     // The brain's confirmations go to the user; the click that answers one
     // is theirs, not a takeover.
@@ -173,7 +187,7 @@ fn start(
         created.session, created.brain
     ));
     client.capture_once()?;
-    Ok((client, connection, created.session))
+    Ok((client, connection, created.session, media))
 }
 
 /// The owner token for the brain at `url`: the one the tray handed this
