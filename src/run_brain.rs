@@ -61,13 +61,20 @@ pub fn run(python: Option<PathBuf>, model: Option<String>) -> i32 {
 /// The models for a brain: `model` if given, else the one picked in the
 /// tray if its key is still set; see `BrainModels::new` for the rest.
 pub fn brain_models(model: Option<&str>) -> BrainModels {
-    let picked = model.or_else(|| picked_model().map(|picked| picked.spec));
-    BrainModels::new(picked, FreefallConfig::from_environment(), &has_key)
+    let picked = model.map(str::to_string).or_else(picked_spec);
+    BrainModels::new(
+        picked.as_deref(),
+        FreefallConfig::from_environment(),
+        &has_key,
+    )
 }
 
-fn picked_model() -> Option<&'static Model> {
+/// The spec picked in the tray, while its provider can run.
+fn picked_spec() -> Option<String> {
     let saved = Settings::load(&settings_file()).model?;
-    Model::find(&saved).filter(|model| model.can_run(&has_key))
+    Model::find(&saved)
+        .filter(|provider| provider.can_run(&has_key))
+        .map(|_| saved)
 }
 
 /// Start a brain with these models: the given Python, or the first one

@@ -8,14 +8,20 @@
 
 use std::path::PathBuf;
 
-/// A planner glide offers. Specs are Freefall's `vendor:model` strings.
+/// A model provider glide offers, as Freefall for Mac lists them. A pick
+/// is a Freefall spec, `vendor:model`: the provider's default model, or one
+/// the user named.
 #[derive(Debug, PartialEq)]
 pub struct Model {
     pub name: &'static str,
-    pub spec: &'static str,
+    /// Freefall's vendor prefix, e.g. `openai`.
+    pub vendor: &'static str,
+    pub default_model: &'static str,
     /// The environment variables Freefall reads its key from, in its own
     /// order; empty when it needs no key.
     pub keys: &'static [&'static str],
+    /// Where to get a key, or why none is needed, in plain words.
+    pub key_hint: &'static str,
 }
 
 const OPENAI_KEYS: &[&str] = &["OPENAI_API_KEY"];
@@ -23,56 +29,107 @@ const OPENAI_DECIDER: &str = "openai:gpt-6-luna";
 /// Freefall's offline heuristics: nothing leaves the computer.
 const LOCAL_DECIDER: &str = "local";
 
-/// The defaults Freefall itself uses for each vendor, and its key names.
+/// Freefall for Mac's providers and default models, and their key names.
 pub const MODELS: &[Model] = &[
     Model {
-        name: "OpenAI GPT-6 Luna",
-        spec: "openai:gpt-6-luna",
+        name: "OpenAI",
+        vendor: "openai",
+        default_model: "gpt-6-luna",
         keys: OPENAI_KEYS,
+        key_hint: "platform.openai.com/api-keys",
     },
     Model {
-        name: "Claude Haiku 5.5",
-        spec: "anthropic:claude-haiku-5-5",
+        name: "Anthropic",
+        vendor: "anthropic",
+        default_model: "claude-haiku-5-5",
         keys: &["ANTHROPIC_API_KEY", "CLAUDE_API_KEY"],
+        key_hint: "console.anthropic.com/settings/keys",
     },
     Model {
-        name: "Gemini 3.1 Flash Lite",
-        spec: "gemini:gemini-3.1-flash-lite",
+        name: "Gemini",
+        vendor: "gemini",
+        default_model: "gemini-3.1-flash-lite",
         keys: &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+        key_hint: "aistudio.google.com/apikey",
     },
     Model {
-        name: "OpenRouter: Gemini 3.1 Flash Lite",
-        spec: "openrouter:google/gemini-3.1-flash-lite",
+        name: "OpenRouter",
+        vendor: "openrouter",
+        default_model: "google/gemini-3.1-flash-lite",
         keys: &["OPENROUTER_API_KEY"],
+        key_hint: "One key for many models: openrouter.ai/keys",
+    },
+    Model {
+        name: "DeepSeek",
+        vendor: "deepseek",
+        default_model: "deepseek-flash",
+        keys: &["DEEPSEEK_API_KEY"],
+        key_hint: "platform.deepseek.com/api_keys",
+    },
+    Model {
+        name: "Ollama (on this PC)",
+        vendor: "ollama",
+        default_model: "qwen2.5vl:7b",
+        keys: &[],
+        key_hint: "Runs on this PC with Ollama (ollama.com), no key needed",
     },
     Model {
         name: "Demo (offline, scripted)",
-        spec: "fake:demo",
+        vendor: "fake",
+        default_model: "demo",
         keys: &[],
+        key_hint: "A scripted model for a first look: no key, no network",
     },
 ];
 
 impl Model {
+    /// The provider of a spec, by its vendor (`openai:gpt-6-luna`).
     pub fn find(spec: &str) -> Option<&'static Model> {
-        MODELS.iter().find(|model| model.spec == spec)
+        let (vendor, model) = spec.split_once(':')?;
+        if model.trim().is_empty() {
+            return None;
+        }
+        MODELS.iter().find(|provider| provider.vendor == vendor)
+    }
+
+    pub fn default_spec(&self) -> String {
+        self.spec_for(self.default_model)
+    }
+
+    /// The spec for one of its models; a blank one is the default.
+    pub fn spec_for(&self, model: &str) -> String {
+        let model = model.trim();
+        let model = if model.is_empty() {
+            self.default_model
+        } else {
+            model
+        };
+        format!("{}:{model}", self.vendor)
+    }
+
+    /// Replays a fixed script without looking at the screen.
+    pub fn is_scripted(&self) -> bool {
+        is_offline(self.vendor)
     }
 
     pub fn can_run(&self, has_key: &impl Fn(&str) -> bool) -> bool {
         self.keys.is_empty() || self.keys.iter().any(|key| has_key(key))
     }
 
-    /// The first model that can run. The demo needs no key, so there always is one.
+    /// The first provider whose key is set; without one, the demo, which
+    /// always runs. Ollama is never picked for the user: it needs a server.
     pub fn first_that_can_run(has_key: &impl Fn(&str) -> bool) -> &'static Model {
         MODELS
             .iter()
-            .find(|model| model.can_run(has_key))
-            .unwrap_or(&MODELS[MODELS.len() - 1])
+            .find(|model| !model.keys.is_empty() && model.can_run(has_key))
+            .or_else(|| MODELS.iter().find(|model| model.is_scripted()))
+            .expect("the demo is listed")
     }
 }
 
-/// Freefall's scripted models run offline.
+/// Freefall's scripted models run offline (a spec, or its vendor alone).
 fn is_offline(planner: &str) -> bool {
-    planner.starts_with("fake:")
+    planner == "fake" || planner.starts_with("fake:")
 }
 
 /// What Freefall's own configuration already decides.
@@ -123,7 +180,7 @@ impl BrainModels {
         has_key: &impl Fn(&str) -> bool,
     ) -> Self {
         let planner = picked.map(str::to_string).or_else(|| {
-            (!freefall.sets_planner).then(|| Model::first_that_can_run(has_key).spec.to_string())
+            (!freefall.sets_planner).then(|| Model::first_that_can_run(has_key).default_spec())
         });
         Self {
             decider: Self::decider_for(planner.as_deref(), freefall, has_key),
@@ -184,6 +241,54 @@ mod tests {
         sets_planner: true,
         sets_decider: true,
     };
+
+    #[test]
+    fn a_spec_names_its_provider_and_any_of_its_models() {
+        let openai = Model::find("openai:gpt-6-luna").unwrap();
+        assert_eq!(openai.name, "OpenAI");
+        assert_eq!(Model::find("openai:another-model"), Some(openai));
+        assert_eq!(Model::find("openai:"), None);
+        assert_eq!(Model::find("nosuch:model"), None);
+        let openrouter = Model::find("openrouter:google/gemini-3.1-flash-lite").unwrap();
+        assert_eq!(
+            openrouter.spec_for(" anthropic/claude-haiku-5.5 "),
+            "openrouter:anthropic/claude-haiku-5.5"
+        );
+        assert_eq!(openrouter.spec_for(""), openrouter.default_spec());
+    }
+
+    #[test]
+    fn freefalls_six_providers_and_the_demo_are_offered() {
+        let vendors: Vec<_> = MODELS.iter().map(|m| m.vendor).collect();
+        assert_eq!(
+            vendors,
+            [
+                "openai",
+                "anthropic",
+                "gemini",
+                "openrouter",
+                "deepseek",
+                "ollama",
+                "fake"
+            ]
+        );
+        let deepseek = Model::find("deepseek:deepseek-flash").unwrap();
+        assert!(deepseek.can_run(&only(&["DEEPSEEK_API_KEY"])));
+        assert!(
+            Model::find("ollama:qwen2.5vl:7b")
+                .unwrap()
+                .can_run(&only(&[]))
+        );
+    }
+
+    #[test]
+    fn with_no_key_the_demo_runs_not_ollama() {
+        assert!(Model::first_that_can_run(&only(&[])).is_scripted());
+        assert_eq!(
+            Model::first_that_can_run(&only(&["DEEPSEEK_API_KEY"])).vendor,
+            "deepseek"
+        );
+    }
 
     #[test]
     fn any_of_freefalls_key_names_lets_a_model_run() {

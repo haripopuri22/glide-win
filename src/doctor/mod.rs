@@ -209,21 +209,24 @@ fn model(facts: &Facts) -> Vec<Check> {
     found.push(match usable {
         Some(model) => Check::ok(format!(
             "model: {} (picked in glide); its key is set",
-            model.name
+            picked.unwrap_or(model.name)
         )),
         None if facts.freefall_config.sets_planner => {
             Check::ok("model: chosen by Freefall's own configuration")
         }
         None => match Model::first_that_can_run(&tray_has) {
-            model if model.keys.is_empty() && facts.has_key_since_glide_started() => Check::warn(
+            model if model.is_scripted() && facts.has_key_since_glide_started() => Check::warn(
                 "model: a model key was set after glide started, so only the offline demo runs",
                 RESTART_FIX,
             ),
-            model if model.keys.is_empty() => Check::warn(
+            model if model.is_scripted() => Check::warn(
                 "model: no model key is set, so only the offline demo runs",
                 set_key_fix(VOICE_KEY),
             ),
-            model => Check::ok(format!("model: {} (the first with a key)", model.name)),
+            model => Check::ok(format!(
+                "model: {} (the first with a key)",
+                model.default_spec()
+            )),
         },
     });
     found
@@ -237,7 +240,9 @@ fn dropped_pick(facts: &Facts, spec: &str) -> Check {
             "pick a model again: right-click glide's tray icon, Model",
         );
     };
-    let key = model.keys[0];
+    let Some(&key) = model.keys.first() else {
+        return Check::ok(format!("model: {spec} needs no key"));
+    };
     let place = |wanted| model.keys.iter().any(|k| facts.key(k) == wanted);
     let (where_set, fix) = if place(KeyPlace::SinceGlideStarted) {
         ("was set after glide started", RESTART_FIX.to_string())
@@ -486,12 +491,12 @@ mod tests {
             found[2]
         );
         assert!(
-            found[3].what.contains("OpenAI GPT-6 Luna"),
+            found[3].what.contains("openai:gpt-6-luna"),
             "{:?}",
             found[3]
         );
         let unknown = Facts {
-            picked_model: Some("openai:gpt-5-typo".into()),
+            picked_model: Some("nosuch:model".into()),
             ..healthy()
         };
         assert!(checks(&unknown)[2].what.contains("unknown to this glide"));
