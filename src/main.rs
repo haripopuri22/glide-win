@@ -16,6 +16,7 @@ fn main() {
         Ok(Request::App { client }) => glide::run_app::run(&client),
         Ok(Request::Mcp { python }) => glide::run_mcp::run(python),
         Ok(Request::Doctor) => glide::doctor::run(),
+        Ok(Request::Key(action)) => glide::run_key::run(&action),
         Ok(Request::Client) => glide::run_typed::run(&args),
         Err(usage) => {
             eprintln!("{usage}");

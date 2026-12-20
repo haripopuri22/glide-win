@@ -65,7 +65,8 @@ bundled brain.
   ("Alex sent it"). Turn it off with **Say glide's replies aloud** in
   the tray menu.
 - **Pick the model:** right-click the icon, **Model**. A model is offered when
-  its key is in your environment (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
+  its key is saved in glide (`glide key set OPENAI_API_KEY`, kept in Windows
+  Credential Manager) or set in your environment (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
   `GEMINI_API_KEY`, `OPENROUTER_API_KEY`); **Demo** runs offline. Speech is
   transcribed by OpenAI by default, so voice needs `OPENAI_API_KEY`.
 - **See where it acts:** before each click or keystroke a small ring shows

@@ -178,6 +178,8 @@ fn spawn(launch: &Launch, owner: Option<&OwnerToken>) -> Result<Child, StartErro
     if std::env::var_os(MAX_TOKENS_ENV).is_none() {
         command.env(MAX_TOKENS_ENV, MAX_TOKENS);
     }
+    // Keys saved in glide go to the brain alone, never to a file or log.
+    command.envs(crate::keys::for_brain());
     without_console_window(&mut command);
     command.spawn().map_err(StartError::Spawn)
 }

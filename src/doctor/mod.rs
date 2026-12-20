@@ -284,7 +284,7 @@ const RESTART_FIX: &str = "quit glide from its tray menu and start it again";
 
 fn set_key_fix(key: &str) -> String {
     format!(
-        "in PowerShell: `[Environment]::SetEnvironmentVariable(\"{key}\", \"<your key>\", \"User\")`, \
+        "save it in glide: `glide key set {key}` and paste the key when asked, \
          then quit glide from its tray menu and start it again"
     )
 }
@@ -468,7 +468,7 @@ mod tests {
                 .fix
                 .as_ref()
                 .unwrap()
-                .contains(r#"SetEnvironmentVariable("OPENAI_API_KEY""#)
+                .contains("glide key set OPENAI_API_KEY")
         );
     }
 
