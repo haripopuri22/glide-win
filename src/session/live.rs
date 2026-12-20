@@ -16,6 +16,7 @@ use freefall_client_core::transport::Transport;
 use serde_json::Value;
 
 use super::task::stay_connected;
+use super::threaded::MediaSender;
 use crate::voice::Microphone;
 use crate::voice::player::{Player, Voice};
 
@@ -41,64 +42,76 @@ struct Conversation {
     lines: Vec<String>,
     /// Why Live ended; None while it runs.
     ended: Option<String>,
-    /// What the brain has heard the user say, as it last sent it: Gemini
-    /// never marks it final, so it is shown when the agent answers.
-    heard: String,
-    /// How much of `heard` is shown already.
-    heard_shown: usize,
+    /// What the user said in earlier stretches of speech, not shown yet:
+    /// Gemini never marks it final, so it is shown when the agent answers.
+    said: String,
+    /// The stretch of speech going on. The brain resends all of it with
+    /// each word, and starts afresh when the user starts speaking again.
+    saying: String,
 }
 
-/// Talk with the agent over `client`'s session; `connection` is the same
-/// session's transport, which the microphone writes to from its thread.
-pub fn converse<T, C>(
+/// Talk with the agent over `client`'s session; `media` sends the user's
+/// voice up the same session from the microphone's thread.
+pub fn converse<T: Transport>(
     client: &mut Client<T>,
-    connection: C,
+    media: MediaSender,
     choice: &LiveChoice,
     mut show: impl FnMut(String),
     output: impl FnMut(String),
-) -> Result<(), String>
-where
-    T: Transport,
-    C: Transport + Send + 'static,
-{
-    let player = Player::start()?;
+) -> Result<(), String> {
+    // No speakers: the conversation goes on in text.
+    let player = match Player::start() {
+        Ok(player) => Some(player),
+        Err(why) => {
+            show(format!("no voice ({why}): glide answers in text only"));
+            None
+        }
+    };
+    let voice = player.as_ref().map(Player::voice);
     let conversation = Rc::new(RefCell::new(Conversation::default()));
-    let voice = player.voice();
-    client.set_voice_sink(Box::new(move |pcm| voice.play(pcm)));
+    if let Some(voice) = voice.clone() {
+        client.set_voice_sink(Box::new(move |pcm| voice.play(pcm)));
+    }
     let heard = Rc::clone(&conversation);
-    let voice = player.voice();
+    let hushed = voice.clone();
     client.set_live_sink(Box::new(move |kind, data| {
-        if heard.borrow_mut().note(kind, data) == Heard::UserSpokeOver {
+        let spoken_over = heard.borrow_mut().note(kind, data) == Heard::UserSpokeOver;
+        if let (true, Some(voice)) = (spoken_over, &hushed) {
             voice.hush();
         }
     }));
-    client.live_start(choice.model.as_deref(), true)?;
-    let send = audio_up(connection, player.voice(), choice.headphones);
+    client.live_start(choice.model.as_deref(), player.is_some())?;
+    let send = audio_up(media, voice, choice.headphones);
     // Whichever sends the user's voice, it stops when dropped.
     let ears: Box<dyn std::any::Any> = match &choice.speech {
         Some(pcm) => Box::new(Replay::start(pcm.clone(), send)),
         None => Box::new(Microphone::start(send)?),
     };
-    let watched = Rc::clone(&conversation);
     let outcome = stay_connected(
         client,
         FRAME_EVERY,
         || {
-            let mut conversation = watched.borrow_mut();
-            for line in conversation.lines.drain(..) {
-                show(line);
-            }
-            conversation.ended.is_none()
+            show_new_lines(&conversation, &mut show);
+            conversation.borrow().ended.is_none()
         },
         output,
     );
     drop(ears);
     let _ = client.live_stop();
+    // What arrived with the last message: Esc twice or the brain closing
+    // ends the session before the loop shows it.
+    show_new_lines(&conversation, &mut show);
     let ended = conversation.borrow_mut().ended.take();
     match (outcome, ended) {
         (Err(e), _) => Err(e),
         (Ok(()), Some(why)) if why != ENDED => Err(why),
         (Ok(()), _) => Ok(()),
+    }
+}
+
+fn show_new_lines(conversation: &RefCell<Conversation>, show: &mut impl FnMut(String)) {
+    for line in conversation.borrow_mut().lines.drain(..) {
+        show(line);
     }
 }
 
@@ -121,6 +134,9 @@ impl Conversation {
             "live.activity" if data["who"] == "agent" && data["interrupted"] == true => {
                 return Heard::UserSpokeOver;
             }
+            "live.activity" if data["who"] == "user" && data["active"] == true => {
+                self.started_speaking();
+            }
             _ => {}
         }
         Heard::Nothing
@@ -139,17 +155,17 @@ impl Conversation {
         });
     }
 
-    /// The brain resends all the user said lately, growing, and again
-    /// from the start once it is final.
     fn user_said(&mut self, data: &Value) {
-        let text = data["text"].as_str().unwrap_or_default();
-        if !text.starts_with(&self.heard[..self.heard_shown]) {
-            self.heard_shown = 0;
-        }
-        self.heard = text.to_string();
+        self.saying = data["text"].as_str().unwrap_or_default().to_string();
         if data["final"] == true {
             self.show_heard();
         }
+    }
+
+    /// A new stretch of speech: the last one is kept until it is shown.
+    fn started_speaking(&mut self) {
+        let last = std::mem::take(&mut self.saying);
+        self.said = format!("{} {}", self.said.trim(), last.trim());
     }
 
     fn agent_said(&mut self, data: &Value) {
@@ -162,19 +178,20 @@ impl Conversation {
 
     /// What the user said since it was last shown, if anything.
     fn show_heard(&mut self) {
-        let new = self.heard[self.heard_shown..].trim();
+        self.started_speaking();
+        let new = std::mem::take(&mut self.said);
+        let new = new.trim();
         if !new.is_empty() {
             self.lines.push(format!("you: {new}"));
         }
-        self.heard_shown = self.heard.len();
     }
 }
 
 /// Sends audio up `connection` as media frames. On speakers, what is heard
 /// while the agent speaks goes as silence: it is the agent's own voice.
-fn audio_up<C: Transport + Send + 'static>(
-    mut connection: C,
-    voice: Voice,
+fn audio_up(
+    media: MediaSender,
+    voice: Option<Voice>,
     headphones: bool,
 ) -> impl FnMut(&[u8]) + Send + 'static {
     let started = Instant::now();
@@ -182,7 +199,8 @@ fn audio_up<C: Transport + Send + 'static>(
     let mut silence = Vec::new();
     move |pcm| {
         seq = seq.wrapping_add(1);
-        let audio = if !headphones && voice.sounding() {
+        let echo = !headphones && voice.as_ref().is_some_and(Voice::sounding);
+        let audio = if echo {
             silence.resize(pcm.len(), 0);
             &silence[..]
         } else {
@@ -194,7 +212,7 @@ fn audio_up<C: Transport + Send + 'static>(
             seq,
             audio,
         );
-        let _ = connection.send_binary(frame);
+        let _ = media.send(frame);
     }
 }
 
@@ -294,28 +312,27 @@ mod tests {
     }
 
     #[test]
-    fn each_thing_the_user_said_is_shown_once() {
+    fn speech_in_two_stretches_shows_as_one_line() {
+        let user = |text: &str| {
+            (
+                "live.transcript",
+                json!({"role": "user", "text": text, "final": false}),
+            )
+        };
+        let started = ("live.activity", json!({"who": "user", "active": true}));
         let conversation = noted(&[
+            started.clone(),
+            user("What does"),
+            user("What does it say?"),
+            started.clone(),
+            user(" Answer"),
+            user(" Answer briefly."),
             (
                 "live.transcript",
-                json!({"role": "user", "text": "Read it", "final": false}),
+                json!({"role": "agent", "text": "No search yet.", "final": true}),
             ),
-            (
-                "live.transcript",
-                json!({"role": "agent", "text": "Apples.", "final": true}),
-            ),
-            (
-                "live.transcript",
-                json!({"role": "user", "text": "Read it and the title", "final": false}),
-            ),
-            (
-                "live.transcript",
-                json!({"role": "agent", "text": "Shopping.", "final": true}),
-            ),
-            (
-                "live.transcript",
-                json!({"role": "user", "text": "Thanks", "final": true}),
-            ),
+            started,
+            user("Thanks"),
             (
                 "live.transcript",
                 json!({"role": "agent", "text": "Welcome.", "final": true}),
@@ -324,10 +341,8 @@ mod tests {
         assert_eq!(
             conversation.lines,
             [
-                "you: Read it",
-                "glide: Apples.",
-                "you: and the title",
-                "glide: Shopping.",
+                "you: What does it say? Answer briefly.",
+                "glide: No search yet.",
                 "you: Thanks",
                 "glide: Welcome.",
             ]

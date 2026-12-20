@@ -74,9 +74,27 @@ impl Threaded {
         }
     }
 
+    /// Media frames (Live's microphone) straight to the connection thread,
+    /// from any thread, never waiting on the task thread's reads.
+    pub fn media_sender(&self) -> MediaSender {
+        MediaSender(self.outgoing.clone())
+    }
+
     fn send(&mut self, message: Outgoing) -> Result<(), String> {
         self.outgoing
             .send(message)
+            .map_err(|_| "the connection to the brain is closed".to_string())
+    }
+}
+
+/// See `Threaded::media_sender`.
+#[derive(Clone)]
+pub struct MediaSender(Sender<Outgoing>);
+
+impl MediaSender {
+    pub fn send(&self, frame: Vec<u8>) -> Result<(), String> {
+        self.0
+            .send(Outgoing::Binary(frame))
             .map_err(|_| "the connection to the brain is closed".to_string())
     }
 }
