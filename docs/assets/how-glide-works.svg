@@ -25,7 +25,7 @@
     <text x="580" y="122" text-anchor="middle" font-size="12">safety gate, speech to text</text>
     <text x="580" y="140" text-anchor="middle" font-size="12">loopback WebSocket only</text>
 
-    <rect x="490" y="340" width="180" height="76" rx="38" fill="#ffffff" stroke="#30363d" stroke-width="1.5" stroke-dasharray="5 4"/>
+    <rect x="460" y="340" width="240" height="76" rx="38" fill="#ffffff" stroke="#30363d" stroke-width="1.5" stroke-dasharray="5 4"/>
     <text x="580" y="372" text-anchor="middle" font-weight="700">Your AI model</text>
     <text x="580" y="390" text-anchor="middle" font-size="12">OpenAI, Anthropic, Gemini,</text>
     <text x="580" y="406" text-anchor="middle" font-size="12">OpenRouter, DeepSeek, Ollama</text>
@@ -53,9 +53,9 @@
       <path d="M310 380V340" marker-end="url(#ah)"/>
     </g>
     <text x="141" y="96" text-anchor="middle" font-size="12">request</text>
-    <text x="282" y="204" font-size="12">starts per task</text>
+    <text x="268" y="204" text-anchor="end" font-size="12">starts per task</text>
     <text x="424" y="72" text-anchor="middle" font-size="12">starts once</text>
-    <text x="432" y="222" font-size="12">words + screenshots</text>
+    <text x="444" y="214" text-anchor="end" font-size="12">words + screenshots</text>
     <text x="390" y="330" font-size="12">click, type, done</text>
     <text x="590" y="252" font-size="12" fill="#0b5d63">what next?</text>
     <text x="232" y="364" text-anchor="end" font-size="12">acts</text>
