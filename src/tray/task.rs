@@ -73,11 +73,13 @@ pub struct TaskRequest {
     app: Option<String>,
 }
 
-/// What the user asked: typed text, or a recording for the brain to hear.
+/// What the user asked: typed text, a recording for the brain to hear, or
+/// a Live conversation, which runs until it is stopped.
 #[derive(Debug, Clone, PartialEq)]
 enum TaskInput {
     Text(String),
     Speech(PathBuf),
+    Live,
 }
 
 /// How long a task may run. The client's own default, 30 s, cut Drive
@@ -86,6 +88,8 @@ enum TaskInput {
 const TASK_SECONDS: u64 = 300;
 
 pub const EMPTY_TASK: &str = "Type a task first.";
+pub const LIVE_ECHO: &str =
+    "> Live (preview): talk with glide; it sees what is shared. Esc twice (or Stop) ends it.";
 pub const NEEDS_APP: &str = "Background works inside one app: name it first, e.g. notepad.";
 
 impl TaskRequest {
@@ -112,6 +116,11 @@ impl TaskRequest {
         Self::with_input(brain_url, TaskInput::Speech(wav.to_path_buf()), mode, app)
     }
 
+    /// A Live conversation (preview), in the chosen mode and app.
+    pub fn live(brain_url: &str, mode: TaskMode, app: &str) -> Result<Self, &'static str> {
+        Self::with_input(brain_url, TaskInput::Live, mode, app)
+    }
+
     fn with_input(
         brain_url: &str,
         input: TaskInput,
@@ -135,7 +144,8 @@ impl TaskRequest {
     pub fn watching(&self) -> super::recent::Watching {
         let watching = match &self.input {
             TaskInput::Text(text) => super::recent::Watching::typed(text),
-            TaskInput::Speech(_) => super::recent::Watching::spoken(),
+            // A conversation is not one request with one outcome.
+            TaskInput::Speech(_) | TaskInput::Live => super::recent::Watching::spoken(),
         };
         if self.mode == TaskMode::DryRun {
             watching.rehearsed()
@@ -148,6 +158,7 @@ impl TaskRequest {
         match &self.input {
             TaskInput::Text(text) => format!("> {text}"),
             TaskInput::Speech(_) => "> (spoken)".into(),
+            TaskInput::Live => LIVE_ECHO.into(),
         }
     }
 
@@ -160,19 +171,14 @@ impl TaskRequest {
                 "--wav".into(),
                 wav.to_string_lossy().into_owned(),
             ],
+            TaskInput::Live => vec!["live".into()],
         };
-        let seconds = TASK_SECONDS.to_string();
-        arguments.extend(
-            [
-                "--brain",
-                &self.brain_url,
-                "--mode",
-                self.mode.flag(),
-                "--seconds",
-                &seconds,
-            ]
-            .map(String::from),
-        );
+        arguments
+            .extend(["--brain", &self.brain_url, "--mode", self.mode.flag()].map(String::from));
+        // A conversation lasts until it is stopped.
+        if self.input != TaskInput::Live {
+            arguments.extend(["--seconds".to_string(), TASK_SECONDS.to_string()]);
+        }
         if self.mode == TaskMode::Drive {
             // The popover starts Drive only after the user's yes.
             arguments.push("--drive-consent".into());
@@ -243,6 +249,22 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn live_runs_until_stopped_in_the_chosen_mode_and_app() {
+        let live = TaskRequest::live("ws://b", TaskMode::Drive, "notepad").unwrap();
+        let arguments = live.arguments();
+        assert_eq!(arguments[0], "live");
+        assert!(arguments.windows(2).any(|w| w == ["--mode", "drive"]));
+        assert!(arguments.contains(&"--drive-consent".to_string()));
+        assert!(arguments.windows(2).any(|w| w == ["--private", "notepad"]));
+        assert!(!arguments.contains(&"--seconds".to_string()));
+        assert_eq!(live.echo(), LIVE_ECHO);
+        assert_eq!(
+            TaskRequest::live("ws://b", TaskMode::Background, ""),
+            Err(NEEDS_APP)
+        );
+    }
 
     #[test]
     fn a_task_runs_in_its_mode_against_the_brain() {
