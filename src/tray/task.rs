@@ -80,6 +80,11 @@ enum TaskInput {
     Speech(PathBuf),
 }
 
+/// How long a task may run. The client's own default, 30 s, cut Drive
+/// tasks of several steps short (up to 10 model turns, each waiting on the
+/// model, plus a confirmation's minute); Stop and Esc twice end one sooner.
+const TASK_SECONDS: u64 = 300;
+
 pub const EMPTY_TASK: &str = "Type a task first.";
 pub const NEEDS_APP: &str = "Background works inside one app: name it first, e.g. notepad.";
 
@@ -156,8 +161,18 @@ impl TaskRequest {
                 wav.to_string_lossy().into_owned(),
             ],
         };
-        arguments
-            .extend(["--brain", &self.brain_url, "--mode", self.mode.flag()].map(String::from));
+        let seconds = TASK_SECONDS.to_string();
+        arguments.extend(
+            [
+                "--brain",
+                &self.brain_url,
+                "--mode",
+                self.mode.flag(),
+                "--seconds",
+                &seconds,
+            ]
+            .map(String::from),
+        );
         if self.mode == TaskMode::Drive {
             // The popover starts Drive only after the user's yes.
             arguments.push("--drive-consent".into());
@@ -246,7 +261,9 @@ mod tests {
                 "--brain",
                 "ws://127.0.0.1:5000/v1/session",
                 "--mode",
-                "dry-run"
+                "dry-run",
+                "--seconds",
+                "300"
             ]
         );
         assert_eq!(task.echo(), "> open notepad");
@@ -275,6 +292,8 @@ mod tests {
                 "ws://x",
                 "--mode",
                 "guide",
+                "--seconds",
+                "300",
                 "--private",
                 "notepad"
             ]
@@ -304,7 +323,14 @@ mod tests {
             TaskRequest::new("ws://x", "type hi", TaskMode::Background, " notepad ").unwrap();
         assert_eq!(
             task.arguments()[4..],
-            ["--mode", "background", "--private", "notepad"]
+            [
+                "--mode",
+                "background",
+                "--seconds",
+                "300",
+                "--private",
+                "notepad"
+            ]
         );
     }
 
@@ -314,7 +340,14 @@ mod tests {
             TaskRequest::new("ws://x", "where is save?", TaskMode::Guide, "notepad").unwrap();
         assert_eq!(
             task.arguments()[4..],
-            ["--mode", "guide", "--private", "notepad"]
+            [
+                "--mode",
+                "guide",
+                "--seconds",
+                "300",
+                "--private",
+                "notepad"
+            ]
         );
     }
 
