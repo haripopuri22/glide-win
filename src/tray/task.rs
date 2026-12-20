@@ -89,7 +89,7 @@ const TASK_SECONDS: u64 = 300;
 
 pub const EMPTY_TASK: &str = "Type a task first.";
 pub const LIVE_ECHO: &str =
-    "> Live (preview): talk with glide; it sees what is shared. Stop or Esc twice ends it.";
+    "> Live (preview): talk with glide; it sees what is shared. Esc twice (or Stop) ends it.";
 pub const NEEDS_APP: &str = "Background works inside one app: name it first, e.g. notepad.";
 
 impl TaskRequest {

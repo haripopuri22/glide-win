@@ -74,7 +74,8 @@ Max plans cannot be the model: Freefall needs an API key.
 - **Live mode (preview):** a spoken conversation with a real-time model that
   sees the screen, as in Freefall: right-click the icon, **Talk with Live
   (preview)**, with `GEMINI_API_KEY` saved. It uses the mode and app picked
-  in the pop-up (Drive lets it act), and **Stop** ends it. From a terminal:
+  in the pop-up (Drive lets it act); Esc twice, or **Stop** in the pop-up,
+  ends it. "Hey glide" and Ctrl+Space wait while it runs: Live is listening. From a terminal:
   `glide live --mode guide`. It answers aloud about a second after you stop talking and shows
   both sides as text; Esc twice ends it. On speakers glide does not listen
   while it speaks; with headphones, `--headphones` lets you talk over it.

@@ -85,6 +85,8 @@ struct Popover {
     waiting: Waiting<Said>,
     /// The running task clicks and types (Drive, Background).
     driving: bool,
+    /// The running task is a Live conversation, which hears the user itself.
+    live: bool,
     /// Since when the next request has waited for the talk keys.
     keys_down_since: Option<Instant>,
     /// Stop was pressed for the running task, even if it ended anyway.
@@ -155,6 +157,10 @@ pub fn show_listening(brain: &BrainStatus, line: &str) -> bool {
     if !show_quietly(brain) {
         return false;
     }
+    if live_running() {
+        show_output(LIVE_HEARS);
+        return false;
+    }
     // A request said now would be thrown away if the answer is No.
     if with_popover(|p| p.asking && p.task.is_none() && p.waiting.is_empty()).unwrap_or(false) {
         show_output(ANSWER_DRIVE_FIRST);
@@ -183,12 +189,25 @@ pub fn show_listening(brain: &BrainStatus, line: &str) -> bool {
 /// Start a Live conversation (preview) with the mode and app chosen in the
 /// popover; it runs as a task until Stop or Esc twice.
 pub fn start_live(brain: &BrainStatus) {
-    show(brain);
+    // Not in front: Live is about the app in use, as a spoken task is.
+    show_quietly(brain);
     if start_request(Earlier::Clear, TaskRequest::live) {
         // The Live model speaks for itself: glide's own voice would say
         // its replies a second time.
-        with_popover(|p| p.quiet = true);
+        with_popover(|p| {
+            p.quiet = true;
+            p.live = true;
+        });
     }
+}
+
+/// Live hears the user itself: a request recorded meanwhile would run as
+/// another task once the conversation ends.
+const LIVE_HEARS: &str =
+    "(Live is listening already: just talk. Esc twice or Stop ends the conversation.)";
+
+fn live_running() -> bool {
+    with_popover(|p| p.task.is_some() && p.live).unwrap_or(false)
 }
 
 /// Whether a typed or spoken task is running now.
@@ -206,6 +225,11 @@ pub fn show_talk_ended(line: &str) {
 /// While a task runs, a spoken request waits its turn instead.
 pub fn run_spoken(brain: &BrainStatus, wav: &Path, note: Option<&'static str>) {
     show_quietly(brain);
+    if live_running() {
+        let _ = std::fs::remove_file(wav);
+        show_output(LIVE_HEARS);
+        return;
+    }
     // Behind a running task, or requests already waiting: in turn.
     if with_popover(|p| p.task.is_some() || !p.waiting.is_empty()).unwrap_or(false) {
         wait_for_turn(Said {
@@ -524,6 +548,7 @@ fn create(brain: BrainStatus) -> windows::core::Result<Popover> {
             recent: RecentTasks::default(),
             waiting: Waiting::default(),
             driving: false,
+            live: false,
             keys_down_since: None,
             stop_pressed: false,
             quiet: false,
@@ -922,6 +947,7 @@ fn take_task_events() {
                 remember_task(code == Some(0));
                 if let Some(Some(speech)) = with_popover(|p| {
                     p.task = None;
+                    p.live = false;
                     p.speech.take()
                 }) {
                     let _ = std::fs::remove_file(speech);
