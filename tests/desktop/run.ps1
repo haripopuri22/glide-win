@@ -121,8 +121,11 @@ function New-Speech([string]$Text) {
 
 # Speak $Text to glide in $Mode. Returns the lines (time stamps taken off)
 # and the times: start, heard, first action, end.
-function Invoke-Glide([string]$Text, [string]$Mode, [string]$App = "", [int]$For = $Seconds) {
-    $argv = @("talk", "--wav", (New-Speech $Text), "--brain", $url, "--mode", $Mode, "--seconds", "$For")
+# -Typed sends the request as text: for cases that measure the task, not
+# the hearing.
+function Invoke-Glide([string]$Text, [string]$Mode, [string]$App = "", [int]$For = $Seconds, [switch]$Typed) {
+    $request = if ($Typed) { @("--text", $Text) } else { @("talk", "--wav", (New-Speech $Text)) }
+    $argv = $request + @("--brain", $url, "--mode", $Mode, "--seconds", "$For")
     if ($Mode -eq "drive") { $argv += "--drive-consent" }
     if ($App) { $argv += @("--private", $App) }
     $start = Now
@@ -662,9 +665,16 @@ function Get-Steps($Run) {
 }
 # How many of $Milestones (patterns, in order) the fixture's record reached.
 function Get-Reached($Fixture, [string[]]$Milestones) {
-    $events = Get-FixtureEvents $Fixture
+    # In order: each milestone must come after the one before it.
+    $events = @(Get-FixtureEvents $Fixture)
     $reached = 0
-    foreach ($m in $Milestones) { if ($events | Where-Object { $_ -match $m }) { $reached++ } else { break } }
+    $at = 0
+    foreach ($m in $Milestones) {
+        while ($at -lt $events.Count -and $events[$at] -notmatch $m) { $at++ }
+        if ($at -ge $events.Count) { break }
+        $reached++
+        $at++
+    }
     return $reached
 }
 
@@ -673,8 +683,10 @@ if ($Tier -contains "long") {
 
     Case "long: three requests chained in one sentence" {
         $fx = Start-Fixture
-        $r = Invoke-Glide "Search for Jev, J E V, and open the second result. Then search for Kale, K A L E, and open the third result. Then open the find bar." "drive" "glide_fixture" $LongSeconds
-        $milestones = @('searched query=(?i)jev', 'opened result=2', 'searched query=(?i)kale', 'opened result=3', 'find open')
+        # A typed request starts at once: the fixture must be in front first.
+        Set-FixtureFocus $fx
+        $r = Invoke-Glide "Search for Jev and open the second result. Then search for Kale and open the third result. Then open the find bar." "drive" "glide_fixture" $LongSeconds -Typed
+        $milestones = @('searched query=(?i).*j\W*e\W*v', 'opened result=2', 'searched query=(?i).*k\W*a\W*l\W*e', 'opened result=3', 'find open')
         $reached = Get-Reached $fx $milestones
         Add-Content (Join-Path $work "glide.log") ("fixture events: " + ((Get-FixtureEvents $fx) -join ' | '))
         Stop-Fixture $fx
@@ -683,7 +695,9 @@ if ($Tier -contains "long") {
 
     Case "long: scroll to the end of the list and read the last row" {
         $fx = Start-Fixture
-        $r = Invoke-Glide "Scroll the list all the way to the bottom, then tell me what its last row says." "drive" "glide_fixture" $LongSeconds
+        # A typed request starts at once: the fixture must be in front first.
+        Set-FixtureFocus $fx
+        $r = Invoke-Glide "Scroll the list all the way to the bottom, then tell me what its last row says." "drive" "glide_fixture" $LongSeconds -Typed
         $said = ($r.Lines | Where-Object { $_ -like 'say:*' -or $_ -like 'done:*' }) -join ' '
         $scrolled = Get-FixtureEvents $fx | Where-Object { $_ -match 'scrolled top=(\d+)' } | ForEach-Object { [int]($_ -replace '.*top=', '') } | Measure-Object -Maximum
         Stop-Fixture $fx
@@ -693,11 +707,14 @@ if ($Tier -contains "long") {
 
     Case "long: eight searches in a row (past 10 model turns)" {
         $fx = Start-Fixture
+        # A typed request starts at once: the fixture must be in front first.
+        Set-FixtureFocus $fx
         $words = "apple", "bread", "coffee", "dates", "eggs", "figs", "grapes", "honey"
-        $r = Invoke-Glide ("One at a time, search for each of these words, pressing the Search button after each one: " + ($words -join ", ") + ".") "drive" "glide_fixture" $LongSeconds
-        $done = @($words | Where-Object { $w = $_; Get-FixtureEvents $fx | Where-Object { $_ -match "searched query=(?i)$w" } })
+        $r = Invoke-Glide ("One at a time, search for each of these words, pressing the Search button after each one: " + ($words -join ", ") + ".") "drive" "glide_fixture" $LongSeconds -Typed
+        $done = @($words | Where-Object { $w = $_; Get-FixtureEvents $fx | Where-Object { $_ -match "searched query=(?i)\W*$w\W*$" } })
         Stop-Fixture $fx
-        # The limit is the finding: how many fit in one task.
+        # The whole query, so a box that kept its old text ("applebread")
+        # is no search for bread. The limit is the finding: how many fit.
         Write-Result "long: eight searches in a row (past 10 model turns)" $(if ($done.Count -eq $words.Count) { "PASS" } else { "FAIL" }) "$($done.Count)/$($words.Count) searches; $(Get-Steps $r)"
     }
 }
@@ -710,7 +727,7 @@ if ($Tier -contains "live") {
     Case "live: a spoken question answered from the screen (Guide)" {
         $fx = Start-Fixture
         $out = Join-Path $work "live-out.txt"
-        $argv = @("live", "--brain", $url, "--mode", "guide", "--private", "glide_fixture", "--wav", (New-Speech "What does the label just under the search field say? Answer in one short sentence."))
+        $argv = @("live", "--brain", $url, "--mode", "guide", "--private", "glide_fixture", "--wav", ("`"" + (New-Speech "What does the label just under the search field say? Answer in one short sentence.") + "`""))
         $start = Now
         $live = Start-Process $exe -ArgumentList $argv -RedirectStandardOutput $out -RedirectStandardError (Join-Path $work "live-err.txt") -PassThru -WindowStyle Hidden
         $answer = $null
@@ -721,6 +738,8 @@ if ($Tier -contains "live") {
         $took = ((Now) - $start) / 1000
         Stop-Process -Id $live.Id -Force -ErrorAction SilentlyContinue
         Stop-Fixture $fx
+        # Into glide.log, which the privacy checks read.
+        foreach ($f in $out, (Join-Path $work "live-err.txt")) { Get-Content $f -ErrorAction SilentlyContinue | Add-Content (Join-Path $work "glide.log") }
         $heard = Get-Content $out -ErrorAction SilentlyContinue | Where-Object { $_ -like 'you:*' } | Select-Object -First 1
         $passed = $answer -match '(?i)no search yet'
         Write-Result "live: a spoken question answered from the screen (Guide)" $(if ($passed) { "PASS" } else { "FAIL" }) ("{0}; {1}; answered {2:N1} s after the start" -f $heard, $answer, $took)
