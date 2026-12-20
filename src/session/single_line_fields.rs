@@ -43,6 +43,9 @@ pub type FindEdits = Box<dyn FnMut(TargetBinding) -> Vec<NativeEdit>>;
 /// Sets the text of the Edit window given by its handle.
 pub type SetText = Box<dyn FnMut(isize, &str) -> Result<(), String>>;
 
+/// How upstream refuses to focus in Background mode.
+const BACKGROUND_FOCUS: &str = "background_focus";
+
 /// A listed edit: its frame rectangle, control number and window.
 type Listed = ([i64; 4], String, isize);
 
@@ -120,9 +123,13 @@ impl Accessibility for SingleLineFields {
         match (action, self.window_of(element)) {
             (AxAction::Insert(text), Some(window)) => {
                 // Focused first, as `type #N` promises, so a key pressed next
-                // goes to it. Background refuses to focus (it would take the
-                // foreground); the text is set all the same.
-                let _ = self.inner.act(target, &as_read, &AxAction::Focus);
+                // goes to it. Only Background's refusal is passed over (it
+                // would take the foreground); the text is set all the same.
+                if let Err(why) = self.inner.act(target, &as_read, &AxAction::Focus)
+                    && !why.starts_with(BACKGROUND_FOCUS)
+                {
+                    return Err(why);
+                }
                 (self.set_text)(window, text)?;
                 Ok("ax-value")
             }
@@ -172,6 +179,8 @@ mod windows_impl {
 
     const ES_MULTILINE: u32 = 0x0004;
     const ES_PASSWORD: u32 = 0x0020;
+    const ES_READONLY: u32 = 0x0800;
+    const EM_GETPASSWORDCHAR: u32 = 0x00D2;
 
     /// The target's visible single-line Edit windows, read from its own
     /// windows only. Nothing on failure: its fields stay fields.
@@ -207,11 +216,7 @@ mod windows_impl {
     fn single_line_edit(window: HWND) -> Option<NativeEdit> {
         // SAFETY: plain reads of a window handle Windows just gave us.
         unsafe {
-            if !IsWindowVisible(window).as_bool() || !is_edit_class(window) {
-                return None;
-            }
-            let style = GetWindowLongW(window, GWL_STYLE) as u32;
-            if style & (ES_MULTILINE | ES_PASSWORD) != 0 {
+            if !is_plain_edit(window) {
                 return None;
             }
             let control_id = GetDlgCtrlID(window);
@@ -232,10 +237,40 @@ mod windows_impl {
         }
     }
 
+    /// A visible, writable, one-line Edit that hides nothing: no password
+    /// box, by style or by its password character, and not read-only.
+    fn is_plain_edit(window: HWND) -> bool {
+        // SAFETY: plain reads of a window handle; the message only asks.
+        unsafe {
+            if !IsWindowVisible(window).as_bool() || !is_edit_class(window) {
+                return false;
+            }
+            let style = GetWindowLongW(window, GWL_STYLE) as u32;
+            if style & (ES_MULTILINE | ES_PASSWORD | ES_READONLY) != 0 {
+                return false;
+            }
+            let mut masked = 0usize;
+            let asked = SendMessageTimeoutW(
+                window,
+                EM_GETPASSWORDCHAR,
+                WPARAM(0),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG,
+                SET_TEXT_TIMEOUT_MS,
+                Some(&mut masked),
+            );
+            asked.0 != 0 && masked == 0
+        }
+    }
+
     /// Set an Edit window's text, as the user's typing would end up: the
     /// app hears it change (EN_CHANGE). Windows carries the text across
-    /// processes for WM_SETTEXT.
+    /// processes for WM_SETTEXT. Checked again first: the app may have
+    /// made it a password box or read-only since it was listed.
     pub fn set_edit_text(window: isize, text: &str) -> Result<(), String> {
+        if !is_plain_edit(HWND(window as *mut _)) {
+            return Err("type_failed: the field is no longer a plain one-line box".into());
+        }
         let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
         let mut result = 0usize;
         // SAFETY: `wide` outlives the call, which returns once the target
@@ -437,5 +472,69 @@ mod tests {
             .act(target, &elsewhere, &AxAction::Insert("x".into()))
             .unwrap();
         assert_eq!(set.borrow().len(), 1, "an element not listed goes upstream");
+    }
+
+    /// Upstream refusing to focus, as `refusal` says.
+    struct Refuses(&'static str);
+
+    impl Accessibility for Refuses {
+        fn tree(
+            &mut self,
+            _: TargetBinding,
+            _: [f64; 4],
+            _: [u32; 2],
+        ) -> Result<Vec<AxNode>, String> {
+            Ok(vec![field(Some("1"), RECT)])
+        }
+
+        fn act(
+            &mut self,
+            _: TargetBinding,
+            _: &AxElement,
+            _: &AxAction,
+        ) -> Result<&'static str, String> {
+            Err(self.0.into())
+        }
+    }
+
+    #[test]
+    fn only_backgrounds_refusal_to_focus_is_passed_over() {
+        let target = TargetBinding {
+            pid: 7,
+            start_time: 1,
+        };
+        let element = AxElement {
+            role: TEXTFIELD.into(),
+            id: Some("1".into()),
+            x: 10,
+            y: 20,
+            w: 200,
+            h: 24,
+            ..AxElement::default()
+        };
+        let typed = |refusal: &'static str| {
+            let one = NativeEdit {
+                rect: [10.0, 20.0, 200.0, 24.0],
+                control_id: 1,
+                window: 42,
+            };
+            let mut fields = SingleLineFields::new(
+                Box::new(Refuses(refusal)),
+                Box::new(move |_| vec![one]),
+                Box::new(|_, _| Ok(())),
+            );
+            fields
+                .tree(target, [0.0, 0.0, 800.0, 600.0], [800, 600])
+                .unwrap();
+            fields.act(target, &element, &AxAction::Insert("x".into()))
+        };
+        assert_eq!(
+            typed("background_focus: would steal the foreground"),
+            Ok("ax-value")
+        );
+        assert_eq!(
+            typed("stale_target: gone"),
+            Err("stale_target: gone".into())
+        );
     }
 }
