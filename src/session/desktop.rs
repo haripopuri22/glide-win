@@ -103,8 +103,7 @@ fn start(
     let ax = std::mem::replace(&mut backends.ax, Box::new(NoAx));
     backends.ax = Box::new(SingleLineFields::new(
         ax,
-        Box::new(single_line_fields::single_line_edits),
-        Box::new(single_line_fields::set_edit_text),
+        Box::new(single_line_fields::Win32Edits),
     ));
     // Multitask: Background typing reaches the control it clicked, while
     // the user keeps working in another app.
