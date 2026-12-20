@@ -19,7 +19,7 @@ apps, one look at the screen and one step at a time.
    irm https://raw.githubusercontent.com/haripopuri22/glide-win/main/packaging/install.ps1 | iex
    ```
 
-2. **Add a model.** Right-click the glide icon by the clock, **Model**,
+2. **Add a model.** Right-click the glide icon by the clock, then
    **Model and key...**: pick a provider, paste its key, **Save**. No key?
    Pick **Ollama** (free, on your PC) or the scripted **Demo**.
 3. **Ask.** Left-click the icon and pick **Drive** (glide starts in

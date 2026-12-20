@@ -735,6 +735,9 @@ fn show_menu(window: HWND) {
         }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN_POPOVER, w!("Open glide"));
+        // In the menu itself, not only under Model: that submenu is greyed
+        // while a brain starts, and the window says so itself.
+        let _ = AppendMenuW(menu, MF_STRING, MENU_MODEL_DIALOG, w!("Model and key..."));
         if let Ok(models) = CreatePopupMenu() {
             for (place, (model, name)) in MODELS.iter().zip(&model_names).enumerate() {
                 let mut flags = MF_STRING;
@@ -757,8 +760,6 @@ fn show_menu(window: HWND) {
             } else {
                 MF_POPUP
             };
-            let _ = AppendMenuW(models, MF_SEPARATOR, 0, PCWSTR::null());
-            let _ = AppendMenuW(models, MF_STRING, MENU_MODEL_DIALOG, w!("Model and key..."));
             // The submenu is destroyed with the menu.
             let _ = AppendMenuW(menu, flags, models.0 as usize, w!("Model"));
         }
