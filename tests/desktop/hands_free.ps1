@@ -1,7 +1,8 @@
 # Hands-free end to end: "Hey glide" heard by the tray, run as a task.
 #
 # Starts glide's tray from an app folder with a data folder of its own
-# (hands-free on, mode Dry run: nothing is clicked or typed). The tray listens to a spoken WAV file instead of the
+# (hands-free on, Drive allowed: the tray only drives). The requests are
+# questions, answered in words. The tray listens to a spoken WAV file instead of the
 # microphone (GLIDE_HANDS_FREE_WAV). Reads what the popover shows and
 # checks what the brain heard.
 #
@@ -18,8 +19,8 @@ $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Speech
 
 $cases = @(
-    @{ Name = "wake + request"; Say = 'Hey glide, open Notepad.'; Heard = 'open notepad' },
-    @{ Name = "wake, pause, request"; Say = 'Hey glide. <break time="1500ms"/> Open Notepad.'; Heard = 'open notepad' },
+    @{ Name = "wake + request"; Say = 'Hey glide, what day is it today?'; Heard = 'what day is it' },
+    @{ Name = "wake, pause, request"; Say = 'Hey glide. <break time="1500ms"/> What day is it today?'; Heard = 'what day is it' },
     @{ Name = "near-sounding speech"; Say = 'Hey Clyde, are you coming tonight?'; Heard = $null }
 )
 # Without a request, how long to watch that none runs, once the tray
@@ -44,8 +45,8 @@ function Wait-Brain([datetime]$deadline) {
     }
     $false
 }
-# Dry run named, not left to the default: nothing is clicked or typed.
-Set-Content -Encoding ascii (Join-Path $work "data\glide\settings.txt") "hands_free=on", "mode=dry-run"
+# Drive allowed, so no box waits for an answer: the tray runs tasks only in Drive.
+Set-Content -Encoding ascii (Join-Path $work "data\glide\settings.txt") "hands_free=on", "drive=allowed"
 $format = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo 16000, ([System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen), ([System.Speech.AudioFormat.AudioChannel]::Mono)
 $ssml = '<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="en-US">{0}<break time="1500ms"/></speak>'
 

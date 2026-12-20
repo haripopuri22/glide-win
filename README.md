@@ -16,7 +16,7 @@ Mac has. glide-win builds that app on top of Freefall instead of forking it:
 - **Capture, accessibility, input, Esc twice** come from Freefall's
   `freefall-windows` crate, pinned to one upstream commit in `Cargo.toml`.
 - **glide-win adds** the tray app, typed and spoken tasks (hold Ctrl+Space),
-  Drive across several apps, multitasking in Background, a marker where glide
+  Drive across several apps, a marker where glide
   is about to act, a switch that lets Claude Code and other MCP clients work
   through glide, a one-line installer, and a regression suite that runs on a
   real Windows desktop.
@@ -41,25 +41,22 @@ Claude Code and uninstalling.
 Early, but usable. glide sits in the tray, by the clock, and starts the
 bundled brain.
 
-- **Type a task:** left-click the icon. Pick a mode: **Dry run** shows what
-  glide would do; **Guide** explains and points, never acts; **Background**
-  clicks and types inside one app, named in the App box (for example
-  `notepad`), while you keep working in another; **Drive** uses your real
-  mouse and keyboard, across as many apps as the task needs ("open
-  Calculator, work out 125 plus 375, then type the answer into Notepad").
-  Naming an app also shares only that app's windows.
+- **Type a task:** left-click the icon, type, press **Run**. glide does the
+  work with your real mouse and keyboard (Drive), across as many apps as the
+  task needs ("open Calculator, work out 125 plus 375, then type the answer
+  into Notepad"). Naming an app in the App box (for example `notepad`) keeps
+  it to that app and shares only that app's windows.
 - **Drive asks first:** the first time, a box asks whether glide may use your
   mouse and keyboard. During a task, keep your hands off them. glide asks
   again before a step that closes an app, sends or deletes; no answer in time
   means no. With the whole screen shared, it never types into a terminal or
   into a launcher that runs what is typed (Run, Start search, File Explorer).
 - **Say a task:** hold **Ctrl+Space**, talk, let go. The popover shows what the
-  brain heard and what it does, with the same mode and app. Only use your
+  brain heard and what it does, with the same app. Only use your
   voice? Turn off **Hold Ctrl+Space to talk** in the tray menu and say
   "Hey glide" instead.
-- **Hands-free:** turn on **Listen for "Hey glide"** in the tray menu, pick
-  **Drive** once (glide keeps the mode and app of your last task), and say "Hey glide, open
-  Notepad". Windows' own speech engine
+- **Hands-free:** turn on **Listen for "Hey glide"** in the tray menu and say
+  "Hey glide, open Notepad" (glide keeps the app of your last task). Windows' own speech engine
   listens for the wake phrase offline; only what follows it is sent.
 - **Hear the answer:** glide says its replies aloud in Windows' own voice
   ("Alex sent it"). Turn it off with **Say glide's replies aloud** in
@@ -141,11 +138,11 @@ powershell -NoProfile -File tests\desktop\run.ps1 -Glide <folder with glide.exe>
 Hands-free has two checks of its own. `tests\desktop\wake_probe.ps1` runs
 Windows' speech engine over Windows' voices with glide's wake grammar (no
 model, no key). `tests\desktop\hands_free.ps1` starts the tray with
-hands-free on and a spoken WAV in place of the microphone, in Dry run, and
-checks what the brain heard: "Hey glide, open Notepad", "Hey glide", a pause,
-"Open Notepad", and near-sounding speech that must run nothing. It needs an
-installed glide (or the release zip unpacked) and `OPENAI_API_KEY`, and it
-never moves the mouse or types.
+hands-free on and a spoken WAV in place of the microphone, and checks what
+the brain heard: "Hey glide, what day is it today?", "Hey glide", a pause,
+the question, and near-sounding speech that must run nothing. The tray only
+drives, so the requests are questions answered in words. It needs an
+installed glide (or the release zip unpacked) and `OPENAI_API_KEY`.
 
 ```powershell
 powershell -NoProfile -File tests\desktop\hands_free.ps1 -Glide "$env:LOCALAPPDATA\Programs\glide"

@@ -16,21 +16,20 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{EM_SCROLLCARET, EM_SETSEL};
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE,
-    CBS_DROPDOWNLIST, CreateWindowExW, DefWindowProcW, ES_AUTOHSCROLL, ES_AUTOVSCROLL,
-    ES_MULTILINE, ES_READONLY, GetWindowTextLengthW, GetWindowTextW, HMENU, IDCANCEL, IDOK,
-    IsDialogMessageW, KillTimer, MSG, PostMessageW, RegisterClassW, SPI_GETWORKAREA, SW_HIDE,
-    SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos, SetWindowTextW, ShowWindow,
-    SystemParametersInfoW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_SETFONT,
-    WM_TIMER, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CreateWindowExW, DefWindowProcW, ES_AUTOHSCROLL,
+    ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, GetWindowTextLengthW, GetWindowTextW, HMENU,
+    IDCANCEL, IDOK, IsDialogMessageW, KillTimer, MSG, PostMessageW, RegisterClassW,
+    SPI_GETWORKAREA, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos,
+    SetWindowTextW, ShowWindow, SystemParametersInfoW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
+    WM_CLOSE, WM_COMMAND, WM_SETFONT, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
 use super::recent::{RecentTasks, Watching};
 use super::status::BrainStatus;
-use super::task::{OutputLog, TaskMode, TaskRequest};
+use super::task::{DRIVE_NOTE, OutputLog, TaskRequest};
 use super::task_log::TaskLog;
 use super::task_process::{TaskEvent, TaskProcess};
 use super::waiting::{Queued, Waiting};
@@ -42,7 +41,6 @@ const ID_TASK: i32 = 101;
 const ID_RUN: i32 = 102;
 const ID_STOP: i32 = 103;
 const ID_OUTPUT: i32 = 104;
-const ID_MODE: i32 = 105;
 const ID_APP: i32 = 106;
 const WIDTH: i32 = 460;
 const HEIGHT: i32 = 350;
@@ -64,9 +62,7 @@ struct Popover {
     task_box: HWND,
     run_button: HWND,
     stop_button: HWND,
-    mode_box: HWND,
     app_box: HWND,
-    note: HWND,
     output_box: HWND,
     brain: BrainStatus,
     task: Option<TaskProcess>,
@@ -214,9 +210,7 @@ pub fn run_spoken(brain: &BrainStatus, wav: &Path, note: Option<&'static str>) {
 
 /// Start a task for a recording, deleted if none starts; false then.
 fn start_spoken(wav: &Path, note: Option<&str>, earlier: Earlier) -> bool {
-    let started = start_request(earlier, |url, mode, app| {
-        TaskRequest::spoken(url, wav, mode, app)
-    });
+    let started = start_request(earlier, |url, app| Ok(TaskRequest::spoken(url, wav, app)));
     if started {
         with_popover(|p| p.speech = Some(wav.to_path_buf()));
         if let Some(note) = note {
@@ -276,9 +270,7 @@ fn start_next_soon() {
 fn start_next_waiting(window: HWND) {
     // SAFETY: our own window's timer.
     let _ = unsafe { KillTimer(Some(window), NEXT_TIMER) };
-    let Some((free, mode)) =
-        with_popover(|p| (p.task.is_none() && !p.asking, selected_mode(p.mode_box)))
-    else {
+    let Some(free) = with_popover(|p| p.task.is_none() && !p.asking) else {
         return;
     };
     if !free {
@@ -287,8 +279,7 @@ fn start_next_waiting(window: HWND) {
     }
     // Ctrl down while a task types would turn its keys into shortcuts:
     // wait for the keys to come up (a push to talk joins the line).
-    let types = matches!(mode, TaskMode::Drive | TaskMode::Background);
-    if types && (super::talk_key::is_held() || super::talk_key::any_key_down()) {
+    if super::talk_key::is_held() || super::talk_key::any_key_down() {
         // A push to talk (up to 2 minutes) is not a key stuck down.
         let recording = super::talk_key::is_held();
         let since = with_popover(|p| {
@@ -425,29 +416,7 @@ fn create(brain: BrainStatus) -> windows::core::Result<Popover> {
             (MARGIN + inner - button, MARGIN, button, 24),
             ID_STOP,
         )?;
-        let mode_width = 110;
-        let mode_box = child(
-            window,
-            w!("COMBOBOX"),
-            PCWSTR::null(),
-            WS_TABSTOP | WS_VSCROLL | WINDOW_STYLE(CBS_DROPDOWNLIST as u32),
-            // A combo box's height includes its open list.
-            (MARGIN, MARGIN + 32, mode_width, 120),
-            ID_MODE,
-        )?;
-        for mode in TaskMode::ALL {
-            let name = HSTRING::from(mode.name());
-            SendMessageW(
-                mode_box,
-                CB_ADDSTRING,
-                None,
-                Some(LPARAM(name.as_ptr() as isize)),
-            );
-        }
-        let mode = saved_mode();
-        let place = TaskMode::ALL.iter().position(|m| *m == mode).unwrap_or(0);
-        SendMessageW(mode_box, CB_SETCURSEL, Some(WPARAM(place)), None);
-        let label_x = MARGIN + mode_width + 10;
+        let label_x = MARGIN;
         let label_width = 112;
         child(
             window,
@@ -466,13 +435,12 @@ fn create(brain: BrainStatus) -> windows::core::Result<Popover> {
             (app_x, MARGIN + 32, MARGIN + inner - app_x, 24),
             ID_APP,
         )?;
-        // The app goes with the mode: Background needs one, and Drive
-        // named one stays inside it.
+        // A task with an app named stays inside it.
         if let Some(app) = Settings::load(&settings_file()).app {
             let _ = SetWindowTextW(app_box, &HSTRING::from(app));
         }
-        let note_text = HSTRING::from(mode.note());
-        let note = child(
+        let note_text = HSTRING::from(DRIVE_NOTE);
+        child(
             window,
             w!("STATIC"),
             PCWSTR(note_text.as_ptr()),
@@ -498,9 +466,7 @@ fn create(brain: BrainStatus) -> windows::core::Result<Popover> {
             task_box,
             run_button,
             stop_button,
-            mode_box,
             app_box,
-            note,
             output_box,
             brain,
             task: None,
@@ -589,9 +555,7 @@ extern "system" fn window_procedure(
 ) -> LRESULT {
     match message {
         WM_COMMAND => {
-            let notification = ((wparam.0 >> 16) & 0xFFFF) as u32;
             match (wparam.0 & 0xFFFF) as i32 {
-                ID_MODE if notification == CBN_SELCHANGE => mode_picked(),
                 ID_RUN => run_task(),
                 ID_STOP => stop_task(),
                 // Enter in the task box arrives as IDOK.
@@ -632,9 +596,7 @@ fn run_task() {
         return;
     };
     let text = window_text(task_box);
-    start_request(Earlier::Clear, |url, mode, app| {
-        TaskRequest::new(url, &text, mode, app)
-    });
+    start_request(Earlier::Clear, |url, app| TaskRequest::new(url, &text, app));
 }
 
 /// Start the task `request` builds from the brain's address and the chosen
@@ -650,12 +612,11 @@ enum Earlier {
 
 fn start_request(
     earlier: Earlier,
-    request: impl FnOnce(&str, TaskMode, &str) -> Result<TaskRequest, &'static str>,
+    request: impl FnOnce(&str, &str) -> Result<TaskRequest, &'static str>,
 ) -> bool {
-    let Some((window, mode_box, app_box, brain, sender, busy)) = with_popover(|p| {
+    let Some((window, app_box, brain, sender, busy)) = with_popover(|p| {
         (
             p.window,
-            p.mode_box,
             p.app_box,
             p.brain.clone(),
             p.events_sender.clone(),
@@ -673,26 +634,22 @@ fn start_request(
         show_output(if waiting == Some(true) { WAITING } else { BUSY });
         return false;
     }
-    let (mode, app) = (selected_mode(mode_box), window_text(app_box));
-    if mode == TaskMode::Drive {
-        // The box runs its own message loop: the hotkey must not start a
-        // second task (or a second box) while it is open.
-        with_popover(|p| p.asking = true);
-        let allowed = super::shell::drive_allowed(window);
-        with_popover(|p| p.asking = false);
-        if !allowed {
-            // Not kept for the next run, or the next spoken task, either.
-            back_to_dry_run();
-            show_output(DRIVE_DECLINED);
-            // The agents may have been kept out while the box was open.
-            if !task_running() {
-                super::shell::resume_agents();
-            }
-            return false;
+    let app = window_text(app_box);
+    // The box runs its own message loop: the hotkey must not start a
+    // second task (or a second box) while it is open.
+    with_popover(|p| p.asking = true);
+    let allowed = super::shell::drive_allowed(window);
+    with_popover(|p| p.asking = false);
+    if !allowed {
+        show_output(DRIVE_DECLINED);
+        // The agents may have been kept out while the box was open.
+        if !task_running() {
+            super::shell::resume_agents();
         }
+        return false;
     }
     let request = match &brain {
-        BrainStatus::Ready { url } => request(url, mode, &app).map_err(str::to_string),
+        BrainStatus::Ready { url } => request(url, &app).map_err(str::to_string),
         other => Err(other.menu_line()),
     };
     if earlier == Earlier::Clear {
@@ -729,17 +686,17 @@ fn start_request(
     });
     match started {
         Ok((task, echo)) => {
-            keep_task_choice(mode, &app);
+            keep_app(&app);
             with_popover(|p| {
                 p.task = Some(task);
-                p.driving = matches!(mode, TaskMode::Drive | TaskMode::Background);
+                p.driving = true;
                 // Quieting was for the task before.
                 p.quiet = false;
             });
             show_output(&echo);
             set_running(true);
             // Full-screen Drive types into the window in front: never this one.
-            if mode == TaskMode::Drive && app.trim().is_empty() {
+            if app.trim().is_empty() {
                 hide(window);
             }
             true
@@ -753,62 +710,13 @@ fn start_request(
 }
 
 const DRIVE_DECLINED: &str =
-    "Drive is off: you said no, so Dry run is picked. Pick Drive again to be asked again.";
+    "Nothing was done: glide works only in Drive, and you said no. The next task asks again.";
 
-fn selected_mode(mode_box: HWND) -> TaskMode {
-    // SAFETY: our own combo box.
-    let selected = unsafe { SendMessageW(mode_box, CB_GETCURSEL, None, None) }.0;
-    usize::try_from(selected)
-        .ok()
-        .and_then(|place| TaskMode::ALL.get(place).copied())
-        .unwrap_or(TaskMode::DryRun)
-}
-
-/// The mode picked last time, kept between runs: Dry run until one is.
-fn saved_mode() -> TaskMode {
-    Settings::load(&settings_file())
-        .mode
-        .and_then(|flag| TaskMode::from_flag(&flag))
-        .unwrap_or(TaskMode::DryRun)
-}
-
-/// A mode was picked: say what it does. It is kept once a task runs in
-/// it, so Drive is never kept before it is allowed.
-fn mode_picked() {
-    if let Some(mode_box) = with_popover(|p| p.mode_box) {
-        show_mode_note(selected_mode(mode_box));
-    }
-}
-
-fn show_mode_note(mode: TaskMode) {
-    let Some(note) = with_popover(|p| p.note) else {
-        return;
-    };
-    let text = HSTRING::from(mode.note());
-    // SAFETY: our own static control.
-    let _ = unsafe { SetWindowTextW(note, &text) };
-}
-
-/// Drive was declined: pick Dry run, and keep it, so the next spoken task
-/// does not ask again.
-fn back_to_dry_run() {
-    let Some(mode_box) = with_popover(|p| p.mode_box) else {
-        return;
-    };
-    // SAFETY: our own combo box; Dry run is the first item.
-    unsafe { SendMessageW(mode_box, CB_SETCURSEL, Some(WPARAM(0)), None) };
-    show_mode_note(TaskMode::DryRun);
-    keep(|s| s.mode = Some(TaskMode::DryRun.flag().to_string()));
-}
-
-/// A task started: keep its mode and app for the next run, so a spoken
-/// task ("Hey glide, ...") runs the same way with no click first.
-fn keep_task_choice(mode: TaskMode, app: &str) {
+/// A task started: keep its app for the next run, so a spoken task
+/// ("Hey glide, ...") runs the same way with no click first.
+fn keep_app(app: &str) {
     let app = app.trim();
-    keep(|s| {
-        s.mode = Some(mode.flag().to_string());
-        s.app = (!app.is_empty()).then(|| app.to_string());
-    });
+    keep(|s| s.app = (!app.is_empty()).then(|| app.to_string()));
 }
 
 fn keep(change: impl FnOnce(&mut Settings)) {
@@ -890,20 +798,13 @@ fn take_task_events() {
                     }
                 });
                 // Once the user stopped it, its last lines are not said.
-                let (stopped, rehearsed) = with_popover(|p| {
-                    let rehearsed = p.watching.as_ref().is_some_and(Watching::is_rehearsed);
+                let stopped = with_popover(|p| {
                     // Quieted, or the talk keys held: a recording would catch it.
-                    let silent = p.stop_pressed || p.quiet || super::talk_key::is_held();
-                    (silent, rehearsed)
+                    p.stop_pressed || p.quiet || super::talk_key::is_held()
                 })
-                .unwrap_or((true, false));
+                .unwrap_or(true);
                 if let (Some(reply), false) = (super::task::reply_in(&line), stopped) {
-                    // Nothing a dry run says it did really happened.
-                    if rehearsed {
-                        crate::voice::speaker::say(&format!("Dry run. {reply}"));
-                    } else {
-                        crate::voice::speaker::say(reply);
-                    }
+                    crate::voice::speaker::say(reply);
                 }
                 show_output(&line);
             }
@@ -991,19 +892,16 @@ fn show_output(line: &str) {
     }
 }
 
-/// While a task runs, its mode and app are fixed: the note must keep
-/// describing what the running task may do.
+/// While a task runs, its app is fixed: the task stays inside the one named.
 fn set_running(running: bool) {
-    let Some(controls) = with_popover(|p| [p.run_button, p.stop_button, p.mode_box, p.app_box])
-    else {
+    let Some(controls) = with_popover(|p| [p.run_button, p.stop_button, p.app_box]) else {
         return;
     };
-    let [run_button, stop_button, mode_box, app_box] = controls;
+    let [run_button, stop_button, app_box] = controls;
     // SAFETY: our own controls.
     unsafe {
         let _ = EnableWindow(run_button, !running);
         let _ = EnableWindow(stop_button, running);
-        let _ = EnableWindow(mode_box, !running);
         let _ = EnableWindow(app_box, !running);
     }
 }

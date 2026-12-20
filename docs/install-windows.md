@@ -75,9 +75,7 @@ glide sits in the **tray**, by the clock (click **^** if Windows hides it). It
 starts its brain, Freefall's, and the icon says when the brain is ready.
 
 1. **No key yet?** Right-click the icon, **Model**, **Demo**. Demo is a
-   scripted model with no key and no network. Then left-click the icon, type
-   anything, and press **Run**: a **dry run** plans each step on your real
-   screen and clicks nothing.
+   scripted model with no key and no network.
 2. **Add a model key.** glide reads keys from your environment and never
    writes them anywhere. In PowerShell, for example:
 
@@ -125,35 +123,31 @@ give Ctrl+Space back, turn off **Hold Ctrl+Space to talk** in the tray menu
 **Hands-free: say "Hey glide".** Right-click the icon and turn on **Listen
 for "Hey glide" (on this PC)**. Then say, in one breath or with a short pause,
 "Hey glide, open Notepad". glide shows **listening...** when it hears "Hey
-glide" alone, and waits a few seconds for what to do. Spoken tasks run in the
-mode picked in the popover: pick **Drive** for glide to open, click and type
-on its own. glide keeps the mode and app of your last task for the next time
-it starts. Windows' own speech engine listens for the wake phrase, on your PC;
+glide" alone, and waits a few seconds for what to do. Spoken tasks, like
+typed ones, run in Drive: glide opens, clicks and types on its own. glide
+keeps the app of your last task for the next time it starts. Windows' own speech engine listens for the wake phrase, on your PC;
 only what you say after it is sent, as a held Ctrl+Space would send it.
 It needs Windows' English (United States) speech language
 (`start ms-settings:speech`); `glide doctor` says whether it is there. Drive
 still asks, in a box, before a step that closes, sends or deletes. As with
-any smart speaker, glide cannot tell your voice from another's: with Drive
-picked, anyone in the room, or a video or call playing aloud, can start a task
-by saying "Hey glide". Turn listening off, or pick Dry run, when that matters.
+any smart speaker, glide cannot tell your voice from another's: anyone in
+the room, or a video or call playing aloud, can start a task by saying "Hey
+glide". Turn listening off when that matters.
 
-**Replies, aloud.** What the brain says to you (an answer in Guide, a word
+**Replies, aloud.** What the brain says to you (an answer, a word
 along the way) is said in Windows' own voice, on your PC, and shown in the
 popover. While glide speaks, and for two seconds after, hands-free sets aside
-what the microphone hears, which is most likely glide. A dry run's replies
-begin with "Dry run": nothing they say was done. **Stop**, **Esc** in the
+what the microphone hears, which is most likely glide. **Stop**, **Esc** in the
 popover, "Hey glide", holding Ctrl+Space, or a new task quiets glide; the
 rest of that task's replies are then shown, not said. Turn it off with **Say glide's replies aloud** in the tray menu
 (saved as `replies=silent`).
 
-**Four modes.** Pick one in the popover.
-
-| Mode | What it does | Your pointer | When you press Esc twice |
-|---|---|---|---|
-| Dry run | Plans every step on your real screen and posts nothing. | untouched | everything stops |
-| Guide | Answers how-to questions in words; never clicks or types. | untouched | everything stops |
-| Background | Clicks and types inside one app, named in the App box (for example `notepad`), by sending input to that app only. Another app can stay in front. | never moves | everything stops |
-| Drive | Uses the real mouse and keyboard, across as many apps as the task needs. Asks once before it starts, and again before a step that closes, sends or deletes. With the whole screen shared, it never types into a terminal or a launcher (Run, Start search, File Explorer). | moves | everything stops |
+**Drive.** Every task from the tray does the work: glide uses the real mouse
+and keyboard, across as many apps as the task needs. It asks once before its
+first task, and again before a step that closes, sends or deletes; say no to
+the first question and nothing runs. With the whole screen shared, it never
+types into a terminal or a launcher (Run, Start search, File Explorer). Keep
+your hands off the mouse and keyboard while it works.
 
 Naming an app in the App box also limits what glide **shares** to that app's
 windows (Private mode). Without one, glide shares your whole main display.
@@ -165,7 +159,7 @@ act: orange for a click, blue for typing, grey for a move. The ring never
 takes the focus, lets your clicks through, and is left out of what the brain
 sees.
 
-**Esc twice** within a second stops everything, in every mode. It may not
+**Esc twice** within a second stops everything. It may not
 reach glide while a window running as administrator has focus: click another
 window first.
 
@@ -177,7 +171,7 @@ Windows asks for less than macOS:
 |---|---|---|
 | Microphone | hold-to-talk, open only while Ctrl+Space is held; always open while **Listen for "Hey glide"** is on | Settings > Privacy & security > Microphone > **Let desktop apps access your microphone** |
 | Screen capture | frames for the model | no permission; the yellow border shows what is shared |
-| Input | Background clicks and typing | no permission; Windows does not let glide act in apps running as administrator |
+| Input | clicks and typing | no permission; Windows does not let glide act in apps running as administrator |
 
 `glide mic` records three seconds and says whether it heard anything, so you can
 check the microphone from a terminal.

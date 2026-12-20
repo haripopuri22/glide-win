@@ -14,13 +14,11 @@ pub struct Settings {
     /// through glide: the tray then keeps an app session connected.
     pub agents: bool,
     /// The user said yes, once, to Drive: glide may use their mouse and
-    /// keyboard when they pick Drive.
+    /// keyboard for its tasks.
     pub drive_allowed: bool,
     /// The tray listens for "Hey glide", on this computer, to take a
     /// request with no key held.
     pub hands_free: bool,
-    /// The popover's mode last picked, by its Freefall name (`drive`).
-    pub mode: Option<String>,
     /// The app named in the popover for the last task (`notepad`).
     pub app: Option<String>,
     /// glide's replies are not said aloud (`replies=silent`).
@@ -42,7 +40,6 @@ impl Settings {
                 Some(("agents", value)) => settings.agents = value.trim() == "on",
                 Some(("drive", value)) => settings.drive_allowed = value.trim() == "allowed",
                 Some(("hands_free", value)) => settings.hands_free = value.trim() == "on",
-                Some(("mode", value)) => settings.mode = non_empty(value),
                 Some(("app", value)) => settings.app = non_empty(value),
                 Some(("replies", value)) => settings.silent_replies = value.trim() == "silent",
                 Some(("talk_key", value)) => settings.talk_key_off = value.trim() == "off",
@@ -66,9 +63,6 @@ impl Settings {
         }
         if self.hands_free {
             text.push_str("hands_free=on\n");
-        }
-        if let Some(mode) = &self.mode {
-            text.push_str(&format!("mode={}\n", one_line(mode)));
         }
         if let Some(app) = &self.app {
             text.push_str(&format!("app={}\n", one_line(app)));
@@ -178,10 +172,10 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("glide-update-{}", std::process::id()));
         let path = folder.join("settings.txt");
         Settings::update(&path, |s| s.agents = true).unwrap();
-        Settings::update(&path, |s| s.mode = Some("guide".into())).unwrap();
+        Settings::update(&path, |s| s.app = Some("notepad".into())).unwrap();
         let saved = Settings::load(&path);
         assert!(saved.agents);
-        assert_eq!(saved.mode.as_deref(), Some("guide"));
+        assert_eq!(saved.app.as_deref(), Some("notepad"));
         assert!(!folder.join("settings.txt.new").exists());
         // Another encoding's bytes keep the rest of the file readable.
         fs::write(&path, b"agents=on\napp=Bloc-notes \xe9\n").unwrap();
@@ -207,7 +201,8 @@ mod tests {
 
     #[test]
     fn unknown_and_empty_lines_are_ignored() {
-        let settings = Settings::parse("theme=dark\nmodel=\n\nother");
+        // `mode=` is an older glide's: every task drives now.
+        let settings = Settings::parse("theme=dark\nmode=guide\nmodel=\n\nother");
         assert_eq!(settings, Settings::default());
     }
 
@@ -221,7 +216,6 @@ mod tests {
             agents: true,
             drive_allowed: true,
             hands_free: true,
-            mode: Some("drive".into()),
             app: Some("notepad".into()),
             silent_replies: true,
             talk_key_off: true,

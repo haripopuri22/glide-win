@@ -81,8 +81,6 @@ pub struct Finished {
 /// Reads a running task's output for what was asked and how it ended.
 #[derive(Debug, Default)]
 pub struct Watching {
-    /// A dry run: nothing it "did" happened.
-    rehearsed: bool,
     request: Option<String>,
     done: Option<String>,
     answer: Option<String>,
@@ -98,22 +96,9 @@ impl Watching {
         }
     }
 
-    /// Whether the task is a dry run.
-    pub fn is_rehearsed(&self) -> bool {
-        self.rehearsed
-    }
-
     /// A spoken task: the request is what the brain heard.
     pub fn spoken() -> Self {
         Self::default()
-    }
-
-    /// The task is a dry run: what it ends with is only planned.
-    pub fn rehearsed(self) -> Self {
-        Self {
-            rehearsed: true,
-            ..self
-        }
     }
 
     pub fn line(&mut self, line: &str) {
@@ -140,11 +125,6 @@ impl Watching {
             // Whatever it said before, a task that failed did not finish.
             (false, _, _, Some(last)) => format!("stopped: {last}"),
             (false, _, _, None) => "stopped".into(),
-        };
-        let outcome = if self.rehearsed {
-            format!("(dry run: nothing was really done) {outcome}")
-        } else {
-            outcome
         };
         Some(Finished {
             request: self.request?,
@@ -277,19 +257,6 @@ mod tests {
         assert_eq!(
             watching.finished(true),
             Some(finished("Open Notepad.", "done: Opened Notepad"))
-        );
-    }
-
-    #[test]
-    fn a_dry_run_is_remembered_as_one() {
-        let mut watching = Watching::typed("open notepad").rehearsed();
-        watching.line("done: Opened Notepad");
-        assert_eq!(
-            watching.finished(true),
-            Some(finished(
-                "open notepad",
-                "(dry run: nothing was really done) done: Opened Notepad"
-            ))
         );
     }
 
