@@ -104,6 +104,7 @@ fn start(
     backends.ax = Box::new(SingleLineFields::new(
         ax,
         Box::new(single_line_fields::single_line_edits),
+        Box::new(single_line_fields::set_edit_text),
     ));
     // Multitask: Background typing reaches the control it clicked, while
     // the user keeps working in another app.
