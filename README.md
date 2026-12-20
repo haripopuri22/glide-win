@@ -22,8 +22,10 @@ apps, one look at the screen and one step at a time.
 2. **Add a model.** Right-click the glide icon by the clock, **Model**,
    **Model and key...**: pick a provider, paste its key, **Save**. No key?
    Pick **Ollama** (free, on your PC) or the scripted **Demo**.
-3. **Ask.** Hold **Ctrl+Space** and say "open Notepad and write a shopping
-   list", or left-click the icon and type it.
+3. **Ask.** Left-click the icon and pick **Drive** (glide starts in
+   **Dry run**, which only plans, and keeps the mode you pick). Then hold
+   **Ctrl+Space** and say "open Notepad and write a shopping list", or type
+   it and press **Run**.
 
 Something not working? `glide doctor` says what is missing and how to fix it.
 The **[install guide](docs/install-windows.md)** covers the zip, building from
@@ -41,8 +43,8 @@ uninstalling.
 
 Drive asks once whether glide may use your mouse and keyboard, asks again
 before a step that sends, deletes or closes an app (no answer in 60 seconds
-means no), and never types into a terminal or a launcher that runs what is
-typed. **Esc twice stops everything.**
+means no). With the whole screen shared, it never types into a terminal or
+a launcher that runs what is typed. **Esc twice stops everything.**
 
 ## Models
 
@@ -65,7 +67,8 @@ Max plans cannot be the model: Freefall needs an API key.
 ## What else it does
 
 - **Hands-free:** turn on **Listen for "Hey glide"** in the tray menu and say
-  "Hey glide, open Notepad". Windows' own speech engine listens for the wake
+  "Hey glide, open Notepad"; pick **Drive** once first (glide keeps the mode
+  and app of your last task). Windows' own speech engine listens for the wake
   phrase offline; only what follows it is sent. Spoken requests queue (up to
   3) behind a running task.
 - **Follow-ups:** glide remembers your last six tasks for 30 minutes, so
