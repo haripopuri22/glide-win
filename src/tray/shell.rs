@@ -63,6 +63,7 @@ const MENU_OPEN_AGENTS_LOG: usize = 5;
 const MENU_HANDS_FREE: usize = 6;
 const MENU_REPLIES: usize = 7;
 const MENU_TALK_KEY: usize = 8;
+const MENU_MODEL_DIALOG: usize = 9;
 /// Hands-free hears an utterance only after the silence that ends it: what
 /// was said in a push to talk arrives just after the keys come up.
 const AFTER_PUSH_TO_TALK: Duration = Duration::from_secs(2);
@@ -259,7 +260,9 @@ fn pump_messages() {
     // SAFETY: the standard message loop on the thread that owns the window.
     unsafe {
         while GetMessageW(&mut message, None, 0, 0).as_bool() {
-            if popover::handles_dialog_key(&message) {
+            if popover::handles_dialog_key(&message)
+                || super::model_dialog::handles_dialog_key(&message)
+            {
                 continue;
             }
             let _ = TranslateMessage(&message);
@@ -450,11 +453,7 @@ fn take_talk_key(window: HWND, on: bool) -> String {
     };
     TrayState {
         talk_key: hold,
-        keys: crate::doctor::tracked_names()
-            .into_iter()
-            .filter(|name| has_key(name))
-            .map(str::to_string)
-            .collect(),
+        keys: keys_the_brain_gets(),
     }
     .write();
     line
@@ -758,6 +757,8 @@ fn show_menu(window: HWND) {
             } else {
                 MF_POPUP
             };
+            let _ = AppendMenuW(models, MF_SEPARATOR, 0, PCWSTR::null());
+            let _ = AppendMenuW(models, MF_STRING, MENU_MODEL_DIALOG, w!("Model and key..."));
             // The submenu is destroyed with the menu.
             let _ = AppendMenuW(menu, flags, models.0 as usize, w!("Model"));
         }
@@ -839,6 +840,7 @@ fn show_menu(window: HWND) {
         MENU_HANDS_FREE => toggle_hands_free(),
         MENU_REPLIES => toggle_replies(),
         MENU_TALK_KEY => toggle_talk_key(window),
+        MENU_MODEL_DIALOG => super::model_dialog::show(with_tray(|tray| tray.model).flatten()),
         MENU_OPEN_AGENTS_LOG => open_file(agents::log_file()),
         id if (MENU_FIRST_MODEL..MENU_FIRST_MODEL + MODELS.len()).contains(&id) => {
             switch_model(&MODELS[id - MENU_FIRST_MODEL]);
@@ -874,25 +876,45 @@ fn model_label(provider: &Model) -> String {
 
 /// The provider's model picked before, if the saved pick is this
 /// provider's; else its default.
-fn spec_for_switch(provider: &Model) -> String {
+pub(super) fn spec_for_switch(provider: &Model) -> String {
     Settings::load(&settings_file())
         .model
         .filter(|saved| Model::find(saved) == Some(provider))
         .unwrap_or_else(|| provider.default_spec())
 }
 
-/// Save the choice and restart the brain with it.
+/// The key names this tray's brains get, for `glide doctor` to read.
+fn keys_the_brain_gets() -> Vec<String> {
+    crate::doctor::tracked_names()
+        .into_iter()
+        .filter(|name| has_key(name))
+        .map(str::to_string)
+        .collect()
+}
+
+/// A provider picked in the Model menu: its model, unless it runs already.
 fn switch_model(model: &'static Model) {
-    let Some((window, unchanged, starting)) = with_tray(|tray| {
-        let starting = tray.status == BrainStatus::Starting;
-        (tray.window, tray.model == Some(model), starting)
-    }) else {
-        return;
-    };
-    if unchanged || starting {
+    if with_tray(|tray| tray.model == Some(model)).unwrap_or(true) {
         return;
     }
-    let spec = spec_for_switch(model);
+    if let Err(why) = use_model(model, spec_for_switch(model)) {
+        show_error(why);
+    }
+}
+
+pub(super) const BRAIN_STARTING: &str = "glide's brain is still starting: try again in a moment.";
+
+/// Save `spec` as the pick and restart the brain with it, and with any key
+/// saved meanwhile. Not while a brain is starting: one at a time.
+pub(super) fn use_model(model: &'static Model, spec: String) -> Result<(), &'static str> {
+    let Some((window, starting)) =
+        with_tray(|tray| (tray.window, tray.status == BrainStatus::Starting))
+    else {
+        return Ok(());
+    };
+    if starting {
+        return Err(BRAIN_STARTING);
+    }
     let saved = Settings::update(&settings_file(), |s| s.model = Some(spec.clone()));
     // Stop the old brain before the new one opens the log; its app session
     // goes with it and reconnects to the new one.
@@ -900,6 +922,11 @@ fn switch_model(model: &'static Model) {
         tray.agents = None;
         tray.brain = None;
     });
+    // A key just saved reaches this brain: the record says so.
+    if let Some(mut state) = TrayState::read() {
+        state.keys = keys_the_brain_gets();
+        state.write();
+    }
     let models = BrainModels::new(Some(&spec), FreefallConfig::from_environment(), &has_key);
     let brain_result = start_brain_in_background(window, models);
     with_tray(|tray| {
@@ -913,6 +940,7 @@ fn switch_model(model: &'static Model) {
             model.name
         ));
     }
+    Ok(())
 }
 
 /// Open a file with the app Windows uses for its type (Notepad for a log).

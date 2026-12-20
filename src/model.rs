@@ -96,9 +96,15 @@ impl Model {
         self.spec_for(self.default_model)
     }
 
-    /// The spec for one of its models; a blank one is the default.
+    /// The spec for one of its models; a blank one is the default. A model
+    /// typed as a whole spec of this provider (`openai:gpt-6-luna`) is taken
+    /// as its model.
     pub fn spec_for(&self, model: &str) -> String {
         let model = model.trim();
+        let model = model
+            .strip_prefix(self.vendor)
+            .and_then(|rest| rest.strip_prefix(':'))
+            .unwrap_or(model);
         let model = if model.is_empty() {
             self.default_model
         } else {
@@ -116,6 +122,13 @@ impl Model {
         OLLAMA.parse().is_ok_and(|address| {
             std::net::TcpStream::connect_timeout(&address, OLLAMA_WAIT).is_ok()
         })
+    }
+
+    /// Whether `typed` is a spec of another provider (`gemini:...` typed
+    /// with OpenAI picked). Ollama's own models have a colon too
+    /// (`qwen2.5vl:7b`), so only a known vendor counts.
+    pub fn names_another_provider(&self, typed: &str) -> bool {
+        Model::find(typed.trim()).is_some_and(|other| other != self)
     }
 
     /// Replays a fixed script without looking at the screen.
@@ -276,6 +289,17 @@ mod tests {
             "openrouter:anthropic/claude-haiku-5.5"
         );
         assert_eq!(openrouter.spec_for(""), openrouter.default_spec());
+    }
+
+    #[test]
+    fn a_model_typed_as_a_whole_spec_is_taken_as_the_model() {
+        let openai = Model::find("openai:gpt-6-luna").unwrap();
+        assert_eq!(openai.spec_for(" openai:gpt-6-luna "), "openai:gpt-6-luna");
+        let ollama = Model::find("ollama:qwen2.5vl:7b").unwrap();
+        assert_eq!(ollama.spec_for("qwen2.5vl:7b"), "ollama:qwen2.5vl:7b");
+        assert!(openai.names_another_provider("gemini:gemini-3.1-flash-lite"));
+        assert!(!openai.names_another_provider("openai:gpt-6-luna"));
+        assert!(!ollama.names_another_provider("qwen2.5vl:7b"));
     }
 
     #[test]

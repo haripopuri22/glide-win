@@ -6,6 +6,8 @@ mod agents;
 #[cfg(windows)]
 mod hands_free;
 #[cfg(windows)]
+mod model_dialog;
+#[cfg(windows)]
 mod popover;
 pub mod recent;
 #[cfg(windows)]
