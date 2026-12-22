@@ -16,7 +16,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/haripopuri22/glide-win/releases/latest/download/glide-windows-x64.zip"><img src="https://img.shields.io/badge/Download-glide%20for%20Windows-0078D4?style=for-the-badge" alt="Download glide for Windows (zip)"></a>
+  <a href="https://github.com/haripopuri22/glide-win/releases/latest/download/glide-windows-x64.zip"><img src="https://img.shields.io/badge/Download-glide%20for%20Windows-0078D4?style=for-the-badge" alt="Download glide for Windows (zip)"></a><br>
+  <sub>Check the zip against SHA256SUMS before you unpack it, as the <a href="docs/install-windows.md">install guide</a> shows.</sub>
 </p>
 
 One line in PowerShell (checks the SHA-256 before it installs anything, no
