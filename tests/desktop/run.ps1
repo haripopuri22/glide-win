@@ -762,6 +762,8 @@ if ($Tier -contains "live") {
         }
         $took = ((Now) - $start) / 1000
         Stop-Process -Id $live.Id -Force -ErrorAction SilentlyContinue
+        # Once more: the last step may land after the last look.
+        $reached = Get-Reached $fx $milestones
         Add-Content (Join-Path $work "glide.log") ("fixture events: " + ((Get-FixtureEvents $fx) -join ' | '))
         Stop-Fixture $fx
         foreach ($f in $out, $err) { Get-Content $f -ErrorAction SilentlyContinue | Add-Content (Join-Path $work "glide.log") }
