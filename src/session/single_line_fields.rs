@@ -247,8 +247,11 @@ mod windows_impl {
     const EM_SETSEL: u32 = 0x00B1;
 
     /// Select all the text of the plain one-line Edit with keyboard focus
-    /// in the foreground window, if it is one (`SelectAllKey`).
-    pub fn select_all_in_focused_edit() {
+    /// in the foreground window, if it is one and the target's
+    /// (`SelectAllKey`). First a short wait, so the keys just posted have
+    /// reached the box.
+    pub fn select_all_in_focused_edit(target: Option<TargetBinding>) {
+        std::thread::sleep(KEYS_LAND);
         let mut info = GUITHREADINFO {
             cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
             ..Default::default()
@@ -257,10 +260,15 @@ mod windows_impl {
         if unsafe { GetGUIThreadInfo(0, &mut info) }.is_err() || info.hwndFocus.is_invalid() {
             return;
         }
-        if is_plain_edit(info.hwndFocus) {
-            let _ = send(info.hwndFocus, EM_SETSEL, 0, -1);
+        let focus = info.hwndFocus;
+        let the_targets = target.is_none_or(|t| probe::owner_of(focus).0 == t.pid);
+        if the_targets && is_plain_edit(focus) {
+            let _ = send(focus, EM_SETSEL, 0, -1);
         }
     }
+
+    /// How long posted keys take to reach the focused window.
+    const KEYS_LAND: std::time::Duration = std::time::Duration::from_millis(50);
 
     /// Send `message`, giving up on a hung window. The result if it was handled.
     fn send(window: HWND, message: u32, wparam: usize, lparam: isize) -> Option<usize> {

@@ -14,8 +14,8 @@ use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::Mode;
 
 /// Selects all the text of the plain one-line Edit with keyboard focus, if
-/// one has it.
-pub type SelectFocused = Box<dyn FnMut()>;
+/// one has it and it belongs to the target (any app when none is set).
+pub type SelectFocused = Box<dyn FnMut(Option<TargetBinding>)>;
 
 pub struct SelectAllKey {
     inner: Box<dyn Input>,
@@ -58,7 +58,7 @@ impl Input for SelectAllKey {
     ) -> Result<&'static str, String> {
         let via = self.inner.post(events, mode, target)?;
         if mode == Mode::Drive && presses_select_all(events) {
-            (self.select_focused)();
+            (self.select_focused)(target);
         }
         Ok(via)
     }
@@ -118,7 +118,7 @@ mod tests {
         let count = Rc::clone(&selected);
         let mut input = SelectAllKey::new(
             Box::new(Posted),
-            Box::new(move || count.set(count.get() + 1)),
+            Box::new(move |_| count.set(count.get() + 1)),
         );
         assert_eq!(input.post(events, Mode::Drive, None), Ok("posted"));
         selected.get()
@@ -147,7 +147,7 @@ mod tests {
         let count = Rc::clone(&selected);
         let mut input = SelectAllKey::new(
             Box::new(Posted),
-            Box::new(move || count.set(count.get() + 1)),
+            Box::new(move |_| count.set(count.get() + 1)),
         );
         input
             .post(&chord(&["control", "a"]), Mode::Background, None)

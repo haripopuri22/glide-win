@@ -50,8 +50,10 @@ the find bar." to `glide live --mode drive` (Gemini Live), with no hotkey.
 | | Result |
 |---|---|
 | Freefall's Live prompt (2026-12-22) | 0 of 3, four runs: Live did the steps itself, by screen position and keys; it clicked off the box, skipped a search, or typed onto what the box held ("appleapplebreadapplebread") |
-| With `live-fill-replaces.patch` | **3 of 3 in 16.0 s and 12.9 s**: Live hands the request to the planner, which uses element commands |
+| With `live-fill-replaces.patch` | **all 3 steps in 4 of 6 runs** (12 to 17 s): Live hands the request to the planner, which uses element commands. One run handed over after the first two sentences and did those two; one said it would and called no tool |
 
 The patch has Live delegate any request of more than one step and fill a
 field with click, Ctrl+A, then type; glide makes Ctrl+A select all even in
-a plain Win32 box that ignores it (`src/session/select_all_key.rs`).
+a plain Win32 box that ignores it (`src/session/select_all_key.rs`). Live
+is a preview: for a long task, "Hey glide" (the planner alone) is the
+sure way.

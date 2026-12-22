@@ -28,8 +28,10 @@ commit pinned in Cargo.toml, with these patches applied in name order by
   fills a field with click then type. Gemini Live did a three-step request
   itself, by screen position and keys: it clicked off the box, skipped a
   search, and typed onto what the box held ("appleapplebread"), 0 of 3 in
-  glide's suite. Delegated, the planner did it with element commands, 3 of
-  3 in 13 to 16 s, twice.
+  glide's suite, four runs. With the patch, six runs: four did all 3 steps
+  (12 to 17 s, the planner using element commands); one delegated after
+  the first two sentences and did those two; one said it would and called
+  no tool. Asking Live to wait for the whole request did worse (1 of 3).
 - `open-on-windows.patch`: the planner prompt offers `open "Name"` on
   Windows, as upstream does on macOS, and says to use it rather than Start,
   Run or alt+tab; the Background refusal points to it too. Upstream's
