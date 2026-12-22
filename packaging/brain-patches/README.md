@@ -21,6 +21,17 @@ commit pinned in Cargo.toml, with these patches applied in name order by
   `open` or click that moved focus, before a report of the new focus can
   count; glide's client reports focus with each frame. A focused element
   with a risky name (Send, Delete) still asks.
+- `live-fill-replaces.patch`: Live's prompt hands a request of more than
+  one step to the planner, whole and in the user's words, and acts itself
+  only for one quick step; to fill a field it says click, select all, then
+  type. Upstream's Live prompt delegates only "long or multi-app jobs" and
+  fills a field with click then type. Gemini Live did a three-step request
+  itself, by screen position and keys: it clicked off the box, skipped a
+  search, and typed onto what the box held ("appleapplebread"), 0 of 3 in
+  glide's suite, four runs. With the patch, six runs: four did all 3 steps
+  (12 to 17 s, the planner using element commands); one delegated after
+  the first two sentences and did those two; one said it would and called
+  no tool. Asking Live to wait for the whole request did worse (1 of 3).
 - `open-on-windows.patch`: the planner prompt offers `open "Name"` on
   Windows, as upstream does on macOS, and says to use it rather than Start,
   Run or alt+tab; the Background refusal points to it too. Upstream's

@@ -185,7 +185,7 @@ fn is_native_edit(node: &AxNode, edits: &[([i64; 4], String)]) -> bool {
 }
 
 #[cfg(windows)]
-pub use windows_impl::Win32Edits;
+pub use windows_impl::{Win32Edits, select_all_in_focused_edit};
 
 #[cfg(windows)]
 mod windows_impl {
@@ -195,8 +195,9 @@ mod windows_impl {
     use freefall_windows::winlist;
     use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumChildWindows, GWL_STYLE, GetClassNameW, GetDlgCtrlID, GetWindowLongW, GetWindowRect,
-        IsWindowVisible, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTEXT,
+        EnumChildWindows, GUITHREADINFO, GWL_STYLE, GetClassNameW, GetDlgCtrlID, GetGUIThreadInfo,
+        GetWindowLongW, GetWindowRect, IsWindowVisible, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
+        WM_SETTEXT,
     };
     use windows::core::BOOL;
 
@@ -244,6 +245,30 @@ mod windows_impl {
     }
 
     const EM_SETSEL: u32 = 0x00B1;
+
+    /// Select all the text of the plain one-line Edit with keyboard focus
+    /// in the foreground window, if it is one and the target's
+    /// (`SelectAllKey`). First a short wait, so the keys just posted have
+    /// reached the box.
+    pub fn select_all_in_focused_edit(target: Option<TargetBinding>) {
+        std::thread::sleep(KEYS_LAND);
+        let mut info = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `info` is sized as the call asks and outlives it.
+        if unsafe { GetGUIThreadInfo(0, &mut info) }.is_err() || info.hwndFocus.is_invalid() {
+            return;
+        }
+        let focus = info.hwndFocus;
+        let the_targets = target.is_none_or(|t| probe::owner_of(focus).0 == t.pid);
+        if the_targets && is_plain_edit(focus) {
+            let _ = send(focus, EM_SETSEL, 0, -1);
+        }
+    }
+
+    /// How long posted keys take to reach the focused window.
+    const KEYS_LAND: std::time::Duration = std::time::Duration::from_millis(50);
 
     /// Send `message`, giving up on a hung window. The result if it was handled.
     fn send(window: HWND, message: u32, wparam: usize, lparam: isize) -> Option<usize> {

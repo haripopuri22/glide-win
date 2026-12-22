@@ -10,7 +10,7 @@
 //! Everything that happens is written, one line each, to the file given as
 //! the first argument, so the suite checks results from the app itself:
 //! `ready pid=N`, `text search=TEXT` (as the search field changes),
-//! `pressed search`, `searched query=TEXT`, `opened result=N`, `find open`, `scrolled top=N`. It exits by itself after ten minutes.
+//! `pressed search`, `entered search` (Enter in the search box), `searched query=TEXT`, `opened result=N`, `find open`, `scrolled top=N`. It exits by itself after ten minutes.
 
 #[cfg(not(windows))]
 fn main() {
@@ -30,7 +30,7 @@ mod app {
 
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_RETURN};
     use windows::Win32::UI::WindowsAndMessaging::{
         BN_CLICKED, BS_PUSHBUTTON, CreateWindowExW, DefWindowProcW, DispatchMessageW,
         ES_AUTOHSCROLL, ES_PASSWORD, GetDlgItem, GetMessageW, GetWindowTextW, HMENU, IDC_ARROW,
@@ -346,6 +346,15 @@ mod app {
                 let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
                 if msg.message == WM_KEYDOWN && msg.wParam.0 == 'F' as usize && ctrl {
                     open_find(window);
+                    continue;
+                }
+                // Enter in the search box searches, as in a real search box.
+                if msg.message == WM_KEYDOWN
+                    && msg.wParam.0 == VK_RETURN.0 as usize
+                    && msg.hwnd == child(window, SEARCH)
+                {
+                    note("entered search");
+                    search(window);
                     continue;
                 }
                 let _ = TranslateMessage(&msg);

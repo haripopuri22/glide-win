@@ -23,6 +23,7 @@ use super::open_app;
 use super::options::TaskOptions;
 use super::owner::{OwnerProof, OwnerToken};
 use super::safe_typing::{SafeTyping, typing_refused};
+use super::select_all_key::SelectAllKey;
 use super::single_line_fields::{self, SingleLineFields};
 use super::task::{Ask, Shared, run_task, stay_connected};
 use super::threaded::{MediaSender, Threaded};
@@ -91,6 +92,12 @@ fn start(
     let mut backends = win::backends(target, a.mode == Mode::Background)?;
     let input = std::mem::replace(&mut backends.input, Box::new(NoInput));
     backends.input = Box::new(LongScroll::new(input));
+    // Ctrl+A selects all even in a plain Win32 box that ignores it.
+    let input = std::mem::replace(&mut backends.input, Box::new(NoInput));
+    backends.input = Box::new(SelectAllKey::new(
+        input,
+        Box::new(single_line_fields::select_all_in_focused_edit),
+    ));
     let capture = std::mem::replace(&mut backends.capture, Box::new(NoCapture));
     backends.capture = Box::new(FreshCapture::new(capture));
     // Notepad's text area is a Document: listed as the text field it is.

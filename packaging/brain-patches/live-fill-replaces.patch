@@ -1,0 +1,19 @@
+--- a/src/freefall/live/agent.py	2026-12-22 23:03:53.590894200 +0530
++++ b/src/freefall/live/agent.py	2026-12-22 23:23:14.881694900 +0530
+@@ -42,7 +42,7 @@
+     click @"target"    double @"target"    move @"target"    scroll @"target" 0 5
+     type "text"        press enter         press {"ctrl" if sys.platform == "win32" else "cmd"}+a       wait 300
+   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write pixel coordinates.
+-  To fill a field: click @"the field", then type "text", then press enter if it should submit.
++  To fill a field: click @"the field", press {"ctrl" if sys.platform == "win32" else "cmd"}+a, then type "text", then press enter if it should submit. The select-all replaces what the field holds; without it the text is added to it.
+ - find(target): check whether an element exists and where; returns a ref like t1.
+ - check(question): yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.
+ - say(text): show a short message on screen (for things the user must read).
+@@ -51,6 +51,7 @@
+     answer "a written answer with details"    clear
+   @"target" becomes the target's centre. Drawings fade after a few seconds; Esc clears them.
+ - task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
++  A request of more than one step ("search for X, then open the second result") goes to the planner: delegate it whole, in the user's words, and say a few words while it works. Use act yourself only for one quick step.
+ 
+ If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
+ 
