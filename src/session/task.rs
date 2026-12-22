@@ -294,6 +294,7 @@ pub fn stay_connected<T: Transport>(
 ) -> Result<(), String> {
     let mut printed = Printed {
         with_log: true,
+        with_commands: std::env::var_os(TRACE_ENV).is_some(),
         ..Printed::default()
     };
     let outcome = answer_while(client, frame_every, keep_going, &mut printed, &mut output);
