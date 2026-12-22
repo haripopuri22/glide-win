@@ -1,23 +1,45 @@
-# glide-win
+<h1 align="center">glide-win</h1>
 
-**Talk to your PC, it clicks.** glide is a Windows tray app for
-[Freefall](https://github.com/walidboulanouar/freefall), the open-source voice
-and screen agent: hold Ctrl+Space, say what you want, and glide does it in your
-apps, one look at the screen and one step at a time.
+<p align="center">
+  <a href="https://github.com/haripopuri22/glide-win/actions/workflows/ci.yml"><img src="https://github.com/haripopuri22/glide-win/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
+  <a href="https://github.com/haripopuri22/glide-win/releases/latest"><img src="https://img.shields.io/github/v/release/haripopuri22/glide-win?label=release" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4" alt="Windows 10 or 11">
+</p>
+
+<p align="center"><b>Talk to your Windows PC, it clicks.</b></p>
+
+<p align="center">
+  Hold Ctrl+Space, say what you want, and glide does it in your apps: one look
+  at the screen and one step at a time. Works with OpenAI, Anthropic, Gemini,
+  OpenRouter, DeepSeek or Ollama on your own PC.
+</p>
+
+<p align="center">
+  <a href="https://github.com/haripopuri22/glide-win/releases/latest/download/glide-windows-x64.zip"><img src="https://img.shields.io/badge/Download-glide%20for%20Windows-0078D4?style=for-the-badge" alt="Download glide for Windows (zip)"></a><br>
+  <sub>Check the zip against SHA256SUMS before you unpack it, as the <a href="docs/install-windows.md">install guide</a> shows.</sub>
+</p>
+
+One line in PowerShell (checks the SHA-256 before it installs anything, no
+administrator rights):
+
+```powershell
+irm https://raw.githubusercontent.com/haripopuri22/glide-win/main/packaging/install.ps1 | iex
+```
+
+<p align="center"><img src="docs/assets/how-glide-works.svg" width="720" alt="You speak or type to the glide tray app. Each task runs as a glide process that trades screenshots for commands with Freefall's brain, which asks your AI model; glide carries the commands out on Windows."></p>
+
+glide is a Windows tray app built on
+[Freefall](https://github.com/walidboulanouar/freefall)'s open-source brain.
 
 > glide-win is an independent, unofficial project. It is not affiliated with
 > or endorsed by the Freefall authors.
 
-<p align="center"><img src="docs/assets/how-glide-works.svg" width="720" alt="You speak or type to the glide tray app. Each task runs as a glide process that trades screenshots for commands with Freefall's brain, which asks your AI model; glide carries the commands out on Windows."></p>
-
 ## Quick start
 
-1. **Install.** Windows 10 (2004 or later) or 11, 64-bit, no administrator
-   rights. In PowerShell:
-
-   ```powershell
-   irm https://raw.githubusercontent.com/haripopuri22/glide-win/main/packaging/install.ps1 | iex
-   ```
+1. **Install.** Windows 10 (2004 or later) or 11, 64-bit: run the line
+   above in PowerShell, or check and unpack the download as the
+   [install guide](docs/install-windows.md) shows.
 
 2. **Add a model.** Right-click the glide icon by the clock, then
    **Model and key...**: pick a provider, paste its key, **Save**. No key?
