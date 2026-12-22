@@ -294,6 +294,7 @@ pub fn stay_connected<T: Transport>(
 ) -> Result<(), String> {
     let mut printed = Printed {
         with_log: true,
+        with_commands: std::env::var_os(TRACE_ENV).is_some(),
         ..Printed::default()
     };
     let outcome = answer_while(client, frame_every, keep_going, &mut printed, &mut output);
@@ -389,9 +390,21 @@ struct Printed {
     last_finished: f64,
     with_log: bool,
     with_commands: bool,
+    /// Traced commands keep their typed text. Only in a task, one request
+    /// long: a session runs for hours and other agents' typing goes through it.
+    with_typed_text: bool,
     /// Each result with its step's time. Only in a task, one request long:
     /// a session's first step after an idle hour did not wait on the brain.
     with_step_times: bool,
+}
+
+/// A `type` line with its text left out, its length kept; any other line as is.
+fn without_typed_text(line: &str) -> String {
+    let Some(text_at) = line.find('"').filter(|_| line.starts_with("type")) else {
+        return line.to_string();
+    };
+    let chars = line[text_at..].trim_matches('"').chars().count();
+    format!("{}\"...\" ({chars} characters)", &line[..text_at])
 }
 
 /// `GLIDE_TRACE=1` also prints each command the brain sent, before its result.
@@ -401,6 +414,7 @@ impl Printed {
     fn for_task() -> Self {
         Self {
             with_commands: std::env::var_os(TRACE_ENV).is_some(),
+            with_typed_text: true,
             with_step_times: true,
             ..Self::default()
         }
@@ -409,7 +423,12 @@ impl Printed {
     fn print_new<T: Transport>(&mut self, client: &Client<T>, output: &mut impl FnMut(String)) {
         for command in &client.received[self.received..] {
             if self.with_commands {
-                output(format!("{}: {}", command.cmd_id, command.line));
+                let line = if self.with_typed_text {
+                    command.line.clone()
+                } else {
+                    without_typed_text(&command.line)
+                };
+                output(format!("{}: {line}", command.cmd_id));
             }
             if let Some(summary) = done_summary(&command.line) {
                 output(format!("done: {summary}"));
@@ -869,5 +888,18 @@ mod tests {
             |_| {},
         );
         assert_eq!(outcome, Err("No speech heard".into()));
+    }
+
+    #[test]
+    fn a_traced_session_leaves_typed_text_out() {
+        assert_eq!(
+            without_typed_text(r#"type #3 "bread""#),
+            r#"type #3 "..." (5 characters)"#
+        );
+        assert_eq!(
+            without_typed_text(r#"type "hi""#),
+            r#"type "..." (2 characters)"#
+        );
+        assert_eq!(without_typed_text("click 258 98"), "click 258 98");
     }
 }

@@ -744,6 +744,32 @@ if ($Tier -contains "live") {
         $passed = $answer -match '(?i)no search yet'
         Write-Result "live: a spoken question answered from the screen (Guide)" $(if ($passed) { "PASS" } else { "FAIL" }) ("{0}; {1}; answered {2:N1} s after the start" -f $heard, $answer, $took)
     }
+
+    Case "live: a spoken task of several steps, done hands-free (Drive)" {
+        $fx = Start-Fixture
+        Set-FixtureFocus $fx
+        $out = Join-Path $work "live-drive-out.txt"
+        $err = Join-Path $work "live-drive-err.txt"
+        $speech = New-Speech "Search for apple. Then search for bread. Then open the find bar."
+        $argv = @("live", "--brain", $url, "--mode", "drive", "--drive-consent", "--private", "glide_fixture", "--wav", "`"$speech`"")
+        $start = Now
+        $live = Start-Process $exe -ArgumentList $argv -RedirectStandardOutput $out -RedirectStandardError $err -PassThru -WindowStyle Hidden
+        $milestones = @('searched query=(?i)\W*apple\W*$', 'searched query=(?i)\W*bread\W*$', 'find open')
+        $reached = 0
+        for ($i = 0; $i -lt 180 -and $reached -lt $milestones.Count -and -not $live.HasExited; $i++) {
+            Start-Sleep -Milliseconds 500
+            $reached = Get-Reached $fx $milestones
+        }
+        $took = ((Now) - $start) / 1000
+        Stop-Process -Id $live.Id -Force -ErrorAction SilentlyContinue
+        # Once more: the last step may land after the last look.
+        $reached = Get-Reached $fx $milestones
+        Add-Content (Join-Path $work "glide.log") ("fixture events: " + ((Get-FixtureEvents $fx) -join ' | '))
+        Stop-Fixture $fx
+        foreach ($f in $out, $err) { Get-Content $f -ErrorAction SilentlyContinue | Add-Content (Join-Path $work "glide.log") }
+        $heard = Get-Content $out -ErrorAction SilentlyContinue | Where-Object { $_ -like 'you:*' } | Select-Object -First 1
+        Write-Result "live: a spoken task of several steps, done hands-free (Drive)" $(if ($reached -eq $milestones.Count) { "PASS" } else { "FAIL" }) ("{0}/{1} milestones in {2:N1} s; {3}" -f $reached, $milestones.Count, $took, $heard)
+    }
 }
 
 # ---- tier: safety ------------------------------------------------------------

@@ -41,3 +41,19 @@ What the tier found in glide itself, both fixed:
 - #71: focusing such a box left the caret at the start, and a plain Win32
   box may ignore Ctrl+A, so "focus, Ctrl+A, type" gave "breadapple". On the
   Mac, focusing a one-line box selects what it holds; now it does here.
+
+## Live, hands-free, in Drive
+
+`-Tier live` also says "Search for apple. Then search for bread. Then open
+the find bar." to `glide live --mode drive` (Gemini Live), with no hotkey.
+Live heard all of it and acted: 17 commands, every one allowed. But it
+clicks a box by its place on screen and types keys, rather than the
+element command #69 and #71 made replace a box's text, so the box read
+"appleapplebreadapplebread" and no search was right (0 of 3, 2026-12-22).
+Freefall's Live prompt hands "long or multi-app jobs" to the planner;
+Gemini did these three steps itself.
+
+For a long task with no hotkey, say "Hey glide, ..." (hands-free in the
+tray menu): that runs the planner, which passes the tier above. Keep Live
+for talking about the screen and short actions.
+
