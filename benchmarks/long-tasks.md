@@ -46,14 +46,12 @@ What the tier found in glide itself, both fixed:
 
 `-Tier live` also says "Search for apple. Then search for bread. Then open
 the find bar." to `glide live --mode drive` (Gemini Live), with no hotkey.
-Live heard all of it and acted: 17 commands, every one allowed. But it
-clicks a box by its place on screen and types keys, rather than the
-element command #69 and #71 made replace a box's text, so the box read
-"appleapplebreadapplebread" and no search was right (0 of 3, 2026-12-22).
-Freefall's Live prompt hands "long or multi-app jobs" to the planner;
-Gemini did these three steps itself.
 
-For a long task with no hotkey, say "Hey glide, ..." (hands-free in the
-tray menu): that runs the planner, which passes the tier above. Keep Live
-for talking about the screen and short actions.
+| | Result |
+|---|---|
+| Freefall's Live prompt (2026-12-22) | 0 of 3, four runs: Live did the steps itself, by screen position and keys; it clicked off the box, skipped a search, or typed onto what the box held ("appleapplebreadapplebread") |
+| With `live-fill-replaces.patch` | **3 of 3 in 16.0 s and 12.9 s**: Live hands the request to the planner, which uses element commands |
 
+The patch has Live delegate any request of more than one step and fill a
+field with click, Ctrl+A, then type; glide makes Ctrl+A select all even in
+a plain Win32 box that ignores it (`src/session/select_all_key.rs`).
