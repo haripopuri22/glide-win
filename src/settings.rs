@@ -51,7 +51,10 @@ impl Settings {
                 Some(("app", value)) => settings.app = non_empty(value),
                 Some(("replies", value)) => settings.silent_replies = value.trim() == "silent",
                 Some(("talk_key", value)) => settings.talk_key_off = value.trim() == "off",
-                Some(("enter_asks", value)) => settings.enter_asks = value.trim() == "on",
+                Some(("enter_asks", value)) => {
+                    // Any value but "off" asks: a typo keeps the safety box.
+                    settings.enter_asks = !value.trim().eq_ignore_ascii_case("off")
+                }
                 _ => {}
             }
         }
@@ -174,7 +177,9 @@ mod tests {
     fn enter_asks_only_when_turned_on() {
         assert!(!Settings::parse("").enter_asks);
         assert!(!Settings::parse("enter_asks=off").enter_asks);
+        assert!(!Settings::parse("enter_asks=OFF").enter_asks);
         assert!(Settings::parse("enter_asks=on").enter_asks);
+        assert!(Settings::parse("enter_asks=yes").enter_asks);
     }
 
     #[test]
