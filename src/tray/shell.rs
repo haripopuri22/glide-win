@@ -66,6 +66,7 @@ const MENU_TALK_KEY: usize = 8;
 const MENU_MODEL_DIALOG: usize = 9;
 const MENU_LIVE: usize = 10;
 const MENU_ENTER_ASKS: usize = 11;
+const MENU_GET_STARTED: usize = 12;
 /// Live mode's default model is Gemini's, as in Freefall.
 const LIVE_KEY: &str = "GEMINI_API_KEY";
 /// Hands-free hears an utterance only after the silence that ends it: what
@@ -165,6 +166,8 @@ fn open() -> Result<(), String> {
     let models = run_brain::brain_models(None);
     let model = models.planner.as_deref().and_then(Model::find);
     let brain_result = start_brain_in_background(window, models);
+    // A new install: no choice saved yet. Saving one now opens it only once.
+    let first_run = !settings_file().exists();
     let settings = Settings::load(&settings_file());
     let talk_line = take_talk_key(window, !settings.talk_key_off);
     speaker::set_on(!settings.silent_replies);
@@ -192,6 +195,10 @@ fn open() -> Result<(), String> {
     // At sign-in the taskbar may not be there yet: the timer and
     // TaskbarCreated add the icon then.
     show_icon_if_missing();
+    if first_run {
+        let _ = Settings::update(&settings_file(), |_| {});
+        show_get_started();
+    }
     // SAFETY: a timer on our own window; WM_TIMER arrives on this thread.
     unsafe { SetTimer(Some(window), WATCH_TIMER, WATCH_EVERY_MS, None) };
     Ok(())
@@ -273,6 +280,7 @@ fn pump_messages() {
         while GetMessageW(&mut message, None, 0, 0).as_bool() {
             if popover::handles_dialog_key(&message)
                 || super::model_dialog::handles_dialog_key(&message)
+                || super::welcome::handles_dialog_key(&message)
             {
                 continue;
             }
@@ -410,6 +418,21 @@ fn save_agents(on: bool) {
     if let Err(e) = Settings::update(&settings_file(), |s| s.agents = on) {
         show_error(&format!("glide could not save this choice: {e}"));
     }
+}
+
+/// The "Get started" window, with what it reads and does in the tray.
+fn show_get_started() {
+    super::welcome::show(super::welcome::Tray {
+        model: || with_tray(|tray| tray.model).flatten(),
+        hands_free_on: || with_tray(|tray| tray.hands_free_on).unwrap_or(false),
+        turn_on_hands_free: || {
+            if with_tray(|tray| !tray.hands_free_on).unwrap_or(false) {
+                toggle_hands_free();
+            }
+        },
+        open_glide: show_popover,
+        open_model_dialog: || super::model_dialog::show(with_tray(|tray| tray.model).flatten()),
+    });
 }
 
 /// Start or stop listening for "Hey glide", and save the choice.
@@ -814,6 +837,7 @@ fn show_menu(window: HWND) {
         }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN_POPOVER, w!("Open glide"));
+        let _ = AppendMenuW(menu, MF_STRING, MENU_GET_STARTED, w!("Get started..."));
         let (live_flags, live_text) = if has_key(LIVE_KEY) {
             (MF_STRING, w!("Talk with Live (preview)"))
         } else {
@@ -939,6 +963,7 @@ fn show_menu(window: HWND) {
     };
     match chosen {
         MENU_OPEN_POPOVER => show_popover(),
+        MENU_GET_STARTED => show_get_started(),
         MENU_OPEN_LOG => open_file(run_brain::log_file()),
         MENU_AGENTS => toggle_agents(),
         MENU_HANDS_FREE => toggle_hands_free(),

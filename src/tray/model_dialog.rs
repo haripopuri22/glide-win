@@ -6,19 +6,19 @@
 use std::cell::RefCell;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Gdi::{DEFAULT_GUI_FONT, GetStockObject};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
     BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE,
     CBS_DROPDOWNLIST, CreateWindowExW, DefWindowProcW, DestroyWindow, ES_AUTOHSCROLL, ES_PASSWORD,
-    GetWindowTextLengthW, GetWindowTextW, HMENU, IDCANCEL, IDOK, IsDialogMessageW, MSG,
-    RegisterClassW, SW_SHOW, SendMessageW, SetForegroundWindow, SetWindowTextW, ShowWindow,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_SETFONT, WNDCLASSW, WS_BORDER,
-    WS_CAPTION, WS_CHILD, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    GetWindowTextLengthW, GetWindowTextW, IDCANCEL, IDOK, IsDialogMessageW, MSG, RegisterClassW,
+    SW_SHOW, SendMessageW, SetForegroundWindow, SetWindowTextW, ShowWindow, WINDOW_STYLE, WM_CLOSE,
+    WM_COMMAND, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
+    WS_VSCROLL,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
+use super::controls::{control, set_text};
 use crate::keys::Vault;
 use crate::model::{MODELS, Model, has_key_in_environment};
 
@@ -308,53 +308,6 @@ unsafe fn label(parent: HWND, text: PCWSTR, y: i32) -> windows::core::Result<()>
             0,
         )?;
         set_text(control, text).map(|_| ())
-    }
-}
-
-/// # Safety
-/// `control` must be a live window on this thread.
-unsafe fn set_text(control: HWND, text: PCWSTR) -> windows::core::Result<HWND> {
-    // SAFETY: the caller's contract; `text` is a constant string.
-    unsafe { SetWindowTextW(control, text) }?;
-    Ok(control)
-}
-
-/// A control in the standard dialog font.
-///
-/// # Safety
-/// `parent` must be a live window on this thread.
-unsafe fn control(
-    parent: HWND,
-    class: PCWSTR,
-    style: WINDOW_STYLE,
-    (x, y, width, height): (i32, i32, i32, i32),
-    id: i32,
-) -> windows::core::Result<HWND> {
-    // SAFETY: the caller's contract; the id is passed as the child's menu
-    // handle, as Win32 expects.
-    unsafe {
-        let control = CreateWindowExW(
-            WINDOW_EX_STYLE::default(),
-            class,
-            PCWSTR::null(),
-            WS_CHILD | WS_VISIBLE | style,
-            x,
-            y,
-            width,
-            height,
-            Some(parent),
-            Some(HMENU(id as isize as *mut _)),
-            None,
-            None,
-        )?;
-        let font = GetStockObject(DEFAULT_GUI_FONT);
-        SendMessageW(
-            control,
-            WM_SETFONT,
-            Some(WPARAM(font.0 as usize)),
-            Some(LPARAM(1)),
-        );
-        Ok(control)
     }
 }
 

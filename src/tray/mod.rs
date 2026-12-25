@@ -3,6 +3,7 @@
 
 #[cfg(windows)]
 mod agents;
+mod controls;
 #[cfg(windows)]
 mod hands_free;
 #[cfg(windows)]
@@ -20,6 +21,7 @@ pub mod task;
 pub mod task_log;
 pub mod task_process;
 pub mod waiting;
+mod welcome;
 
 #[cfg(windows)]
 pub use shell::{TRAY_MUTEX, run};
