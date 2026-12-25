@@ -55,7 +55,7 @@ fn reported(role: &str, name: &str) -> Focus {
 }
 
 #[cfg(windows)]
-pub use windows_impl::{clicked_control, field_at, focused, sole_text_field};
+pub use windows_impl::{clicked_control, field_at, focused, front_app, sole_text_field};
 
 #[cfg(windows)]
 mod windows_impl {
@@ -79,6 +79,31 @@ mod windows_impl {
 
     /// The focused element, or None when nothing is focused, it cannot be
     /// read, or in Private mode it is not the bound app's.
+    /// The app in front, for a Live lookup on the full screen: its process
+    /// as a binding, or None for glide's own windows (the tray, its popover)
+    /// or a process that cannot be read.
+    pub fn front_app() -> Option<freefall_client_core::privacy::TargetBinding> {
+        use freefall_windows::win::probe;
+        // SAFETY: a plain query.
+        let window = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+        if window.is_invalid() {
+            return None;
+        }
+        let (pid, _) = probe::owner_of(window);
+        let image = probe::image_path(pid)?;
+        if is_glide(&image) {
+            return None;
+        }
+        let start_time = probe::start_time(pid)?;
+        Some(freefall_client_core::privacy::TargetBinding { pid, start_time })
+    }
+
+    /// Whether `image` is one of glide's own programs.
+    fn is_glide(image: &str) -> bool {
+        let name = image.rsplit(['\\', '/']).next().unwrap_or(image);
+        name.eq_ignore_ascii_case("glide.exe") || name.eq_ignore_ascii_case("glide-tray.exe")
+    }
+
     pub fn focused(target: Option<TargetBinding>) -> Option<Focus> {
         // SAFETY: COM calls on this thread, where upstream's UIA backend
         // already runs; plain property reads of the focused element.

@@ -106,6 +106,9 @@ pub struct Focus {
 /// glide-win: reads the focused element; given the bound target in Private
 /// mode, whose element alone may be reported.
 pub type FocusReader = Box<dyn FnMut(Option<TargetBinding>) -> Option<Focus>>;
+/// glide-win: the app in front, whose elements answer a Live lookup
+/// (`ax.query`) when the whole screen is shared and no app is bound.
+pub type LookupTarget = Box<dyn FnMut() -> Option<TargetBinding>>;
 
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
@@ -181,6 +184,7 @@ pub struct Client<T: Transport> {
     changes: crate::change::ChangeTracker,
     /// glide-win: sends `client.state.ax_focus` with each frame when set.
     focus_reader: Option<FocusReader>,
+    lookup_target: Option<LookupTarget>,
     pub labels: Vec<String>,
     pub results: Vec<CommandResult>,
     /// Local Windows diagnostics, kept separate from the session log and wire results.
@@ -219,6 +223,7 @@ impl<T: Transport> Client<T> {
             received: Vec::new(),
             changes: Default::default(),
             focus_reader: None,
+            lookup_target: None,
             labels: Vec::new(),
             results: Vec::new(),
             refusals: Vec::new(),
@@ -405,6 +410,14 @@ impl<T: Transport> Client<T> {
         self.focus_reader = Some(reader);
     }
 
+    /// glide-win: with the whole screen shared, a Live lookup reads the app
+    /// in front, which the screen already shows; upstream answers it with
+    /// nothing, so every spoken target was a vision model's guess on a small
+    /// frame. Password fields stay out (`element_table`), as always.
+    pub fn set_lookup_target(&mut self, lookup: LookupTarget) {
+        self.lookup_target = Some(lookup);
+    }
+
     fn send_focus(&mut self) -> Result<(), String> {
         let target = self.binding();
         let Some(read) = self.focus_reader.as_mut() else {
@@ -571,8 +584,13 @@ impl<T: Transport> Client<T> {
                 )?;
             }
             BrainEvent::AxQuery(q) => {
-                // Only the bound target's elements; without one, nothing (no other app is read).
-                let (elements, frame) = match (self.binding(), self.frames.back().map(|(_, m)| *m)) {
+                // Only the bound target's elements; without one, the app in
+                // front when the whole screen is shared (glide-win), else nothing.
+                let target = self.binding().or_else(|| match self.cfg.scope {
+                    CaptureScope::FullScreen { .. } => self.lookup_target.as_mut().and_then(|front| front()),
+                    CaptureScope::Private { .. } => None,
+                });
+                let (elements, frame) = match (target, self.frames.back().map(|(_, m)| *m)) {
                     (Some(target), Some(m)) => {
                         let tree = self.b.ax.tree(target, m.region, m.frame)?;
                         (privacy::element_table(&tree, target, m.frame).0, Some(m.frame))
