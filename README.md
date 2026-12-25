@@ -18,6 +18,9 @@
 <p align="center"><img src="docs/assets/glide-demo.gif" width="720" alt="glide in Drive mode, asked to search for Alex and open the newest message: in a demo mail page in Chrome it types Alex into the search box, searches, and opens Alex Rivera's newest message, with no hands on the mouse."><br>
   <sub>Real run, 10 s, in a demo mail page with made-up people (no real inbox).</sub></p>
 
+<p align="center"><img src="docs/assets/glide-gmail-terms.gif" width="720" alt="glide in Drive mode, asked to find Google's Terms of Service email and summarize it: in Gmail it has searched and opened Google's reminder, scrolls through it, and ends with its summary of what the email says."><br>
+  <sub>Real run in Gmail: glide opens Google's Terms of Service reminder and sums it up (cropped to the email; no inbox shown).</sub></p>
+
 <p align="center">
   <a href="https://github.com/haripopuri22/glide-win/releases/latest/download/glide-windows-x64.zip"><img src="https://img.shields.io/badge/Download-glide%20for%20Windows-0078D4?style=for-the-badge" alt="Download glide for Windows (zip)"></a><br>
   <sub>Check the zip against SHA256SUMS before you unpack it, as the <a href="docs/install-windows.md">install guide</a> shows.</sub>
