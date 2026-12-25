@@ -49,3 +49,11 @@ with nothing, so every Live click on the full screen was a grounding
 model's guess on a downscaled frame. Password fields stay out, as in every
 element table.
 
+## Frames kept while a step waits (glide-win)
+
+`Session::drop_old_frames`: the newest 16 frames are kept as upstream does,
+and so is any older frame a queued command was planned on. Upstream dropped
+it anyway, so a step queued behind long waits (`wait 5000` twice, while
+Live streams frames) found no frame when its turn came and failed with
+`no_frame_mapping`, and the brain stopped the task.
+
