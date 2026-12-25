@@ -15,6 +15,9 @@
   OpenRouter, DeepSeek or Ollama on your own PC.
 </p>
 
+<p align="center"><img src="docs/assets/glide-demo.gif" width="720" alt="glide in Drive mode, asked to search for Alex and open the newest message: in a demo mail page in Chrome it types Alex into the search box, searches, and opens Alex Rivera's newest message, with no hands on the mouse."><br>
+  <sub>Real run, 10 s, in a demo mail page with made-up people (no real inbox).</sub></p>
+
 <p align="center">
   <a href="https://github.com/haripopuri22/glide-win/releases/latest/download/glide-windows-x64.zip"><img src="https://img.shields.io/badge/Download-glide%20for%20Windows-0078D4?style=for-the-badge" alt="Download glide for Windows (zip)"></a><br>
   <sub>Check the zip against SHA256SUMS before you unpack it, as the <a href="docs/install-windows.md">install guide</a> shows.</sub>
