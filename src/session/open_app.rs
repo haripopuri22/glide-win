@@ -52,7 +52,7 @@ const LAUNCHERS: &[(&[&str], &str, &str)] = &[
 ];
 
 /// Programs to start for names Start does not list as one app: with more
-/// than one profile, Start lists Chrome per profile ("hari - Chrome"), and
+/// than one profile, Start lists Chrome per profile ("Work - Chrome"), and
 /// Edge likewise, so the model's "Google Chrome" matched none. Only to open
 /// one, never to pick the window to share: background browser processes
 /// and installed web apps (Outlook, YouTube) run as the same programs. The
@@ -62,8 +62,78 @@ const OPEN_ONLY: &[(&[&str], &str)] = &[
     (&["microsoft edge", "edge", "msedge"], "msedge"),
 ];
 
+/// The names a Chrome profile goes by: its own, and for a signed-in one
+/// the account's names, which the picker shows when the profile kept its
+/// default name ("Person 1").
+fn profile_names(info: &serde_json::Value) -> impl Iterator<Item = &str> {
+    ["name", "gaia_given_name", "gaia_name"]
+        .into_iter()
+        .filter_map(|key| info.get(key)?.as_str())
+        .filter(|name| !name.trim().is_empty())
+}
+
+/// Chrome's profiles, each folder with what `Local State` says of it.
+fn chrome_profiles(local_state: &str) -> Vec<(String, serde_json::Value)> {
+    serde_json::from_str::<serde_json::Value>(local_state)
+        .ok()
+        .and_then(|state| state.pointer("/profile/info_cache")?.as_object().cloned())
+        .map(|profiles| profiles.into_iter().collect())
+        .unwrap_or_default()
+}
+
+/// The folder Chrome keeps the profile named `name` in ("Profile 2" for
+/// the profile shown as "Personal"), from Chrome's `Local State` file. A
+/// profile's own name wins over an account's name on another profile; a
+/// name more than one profile goes by is refused, not guessed.
+pub fn chrome_profile_folder(local_state: &str, name: &str) -> Result<String, String> {
+    let profiles = chrome_profiles(local_state);
+    let is = |n: &str| n.trim().eq_ignore_ascii_case(name.trim());
+    let by_own_name: Vec<&String> = profiles
+        .iter()
+        .filter(|(_, info)| info.get("name").and_then(|n| n.as_str()).is_some_and(is))
+        .map(|(folder, _)| folder)
+        .collect();
+    let found = if by_own_name.is_empty() {
+        profiles
+            .iter()
+            .filter(|(_, info)| profile_names(info).any(is))
+            .map(|(folder, _)| folder)
+            .collect()
+    } else {
+        by_own_name
+    };
+    match found.as_slice() {
+        [folder] => Ok((*folder).clone()),
+        [] => Err(format!("Chrome has no profile named {name:?}")),
+        _ => Err(format!("more than one Chrome profile goes by {name:?}")),
+    }
+}
+
+/// The names Chrome shows for its profiles.
+pub fn chrome_profile_names(local_state: &str) -> Vec<String> {
+    chrome_profiles(local_state)
+        .iter()
+        .filter_map(|(_, info)| profile_names(info).next().map(str::to_string))
+        .collect()
+}
+
+/// The profile `open "Chrome: Work"` names: Chrome in the profile the user
+/// asked for, with no "Who's using Chrome?" page to pick from.
+pub fn chrome_profile_named(name: &str) -> Option<&str> {
+    let (app, profile) = name.split_once(':')?;
+    let app = app.trim();
+    let is_chrome = ["chrome", "google chrome"]
+        .iter()
+        .any(|n| n.eq_ignore_ascii_case(app));
+    let profile = profile.trim();
+    (is_chrome && !profile.is_empty()).then_some(profile)
+}
+
 /// The program that `open NAME` starts.
 pub fn program_to_open(name: &str) -> &str {
+    if chrome_profile_named(name).is_some() {
+        return "chrome";
+    }
     let stem = stem(name);
     OPEN_ONLY
         .iter()
@@ -342,11 +412,17 @@ mod windows_impl {
     /// Start `program` (a full path). `in_front` false (Background) opens
     /// it without taking the user's focus.
     pub fn open(program: &Path, in_front: bool) -> Result<(), String> {
+        open_with(program, &[], in_front)
+    }
+
+    /// Start `program` with `args`, each quoted.
+    fn open_with(program: &Path, args: &[String], in_front: bool) -> Result<(), String> {
         let path = HSTRING::from(program.as_os_str());
-        let mut command_line: Vec<u16> = format!("\"{}\"", program.display())
-            .encode_utf16()
-            .chain([0])
-            .collect();
+        let mut line = format!("\"{}\"", program.display());
+        for arg in args {
+            line.push_str(&format!(" \"{arg}\""));
+        }
+        let mut command_line: Vec<u16> = line.encode_utf16().chain([0]).collect();
         let startup = STARTUPINFOW {
             cb: size_of::<STARTUPINFOW>() as u32,
             dwFlags: STARTF_USESHOWWINDOW,
@@ -408,6 +484,14 @@ mod windows_impl {
 
     pub fn switch_or_open(written: &str, in_front: bool) -> Result<(), String> {
         let name = super::app_name(written);
+        // Chrome in a named profile opens a window of its own, titled as any
+        // Chrome window: the new one is the one that was not there before.
+        let profile = super::chrome_profile_named(name).is_some();
+        let before: Vec<isize> = if profile {
+            app_windows().iter().map(|w| w.handle.0 as isize).collect()
+        } else {
+            Vec::new()
+        };
         if let Some(window) = window_titled(name) {
             if in_front {
                 bring_to_front(window);
@@ -419,7 +503,12 @@ mod windows_impl {
         if in_front {
             let deadline = Instant::now() + SHOWING_WAIT;
             while Instant::now() < deadline {
-                if let Some(window) = window_titled(name) {
+                let window = if profile {
+                    new_chrome_window(&before)
+                } else {
+                    window_titled(name)
+                };
+                if let Some(window) = window {
                     bring_to_front(window);
                     std::thread::sleep(DRAWING_WAIT);
                     break;
@@ -430,6 +519,28 @@ mod windows_impl {
         Ok(())
     }
 
+    /// `--profile-directory=<folder>` for the Chrome profile named
+    /// `profile`, or the error that lists the profiles there are.
+    fn chrome_profile_argument(profile: &str) -> Result<String, String> {
+        let file = std::env::var_os("LOCALAPPDATA")
+            .map(|local| Path::new(&local).join(r"Google\Chrome\User Data\Local State"))
+            .ok_or("bad_command: LOCALAPPDATA is not set, so Chrome's profiles cannot be read")?;
+        let local_state = std::fs::read_to_string(&file).map_err(|e| {
+            format!(
+                "bad_command: could not read Chrome's profiles from {}: {e}",
+                file.display()
+            )
+        })?;
+        super::chrome_profile_folder(&local_state, profile)
+            .map(|folder| format!("--profile-directory={folder}"))
+            .map_err(|why| {
+                format!(
+                    "bad_command: {why}; its profiles are {:?}; ask the user which one",
+                    super::chrome_profile_names(&local_state)
+                )
+            })
+    }
+
     /// How long a just-opened app gets to show a window titled with its name.
     const SHOWING_WAIT: Duration = Duration::from_secs(8);
     /// Then how long it gets to draw. The brain takes a screen that changes
@@ -437,6 +548,18 @@ mod windows_impl {
     /// (upstream's Windows client never opened apps), so `open` ends once
     /// the app has drawn.
     const DRAWING_WAIT: Duration = Duration::from_millis(1500);
+
+    /// A Chrome window that was not among `before`: the one just opened
+    /// in a profile. Its title holds "Google Chrome" wherever Chrome puts it.
+    fn new_chrome_window(before: &[isize]) -> Option<HWND> {
+        app_windows()
+            .into_iter()
+            .find(|w| {
+                !before.contains(&(w.handle.0 as isize))
+                    && w.title.to_lowercase().contains("google chrome")
+            })
+            .map(|w| w.handle)
+    }
 
     /// A visible top-level window whose title names the app.
     fn window_titled(name: &str) -> Option<HWND> {
@@ -527,8 +650,22 @@ mod windows_impl {
     pub fn open_named(name: &str, in_front: bool) -> Result<(), String> {
         let name = super::app_name(name);
         let program = super::program_to_open(name);
+        if super::chrome_profile_named(name).is_some() && !in_front {
+            // Chrome opens and focuses a profile's window itself.
+            return Err(
+                "bad_command: Chrome opens in a profile only in Drive, where it may take the front"
+                    .into(),
+            );
+        }
         if let Some(path) = super::resolve(program, &places()) {
-            return open(&path, in_front);
+            let args = match super::chrome_profile_named(name) {
+                Some(profile) => vec![chrome_profile_argument(profile)?],
+                None => Vec::new(),
+            };
+            return open_with(&path, &args, in_front);
+        }
+        if super::chrome_profile_named(name).is_some() {
+            return Err("bad_command: Chrome was not found, so no profile can be chosen; write open \"Google Chrome\"".into());
         }
         // The Start menu's app list holds every app Start shows, Store apps
         // (Clock, Weather, Settings) included. Its exact name wins
@@ -819,6 +956,39 @@ mod tests {
             assert_eq!(program_name(name), "calc");
         }
         assert_eq!(window_name("notepad"), "notepad");
+    }
+
+    #[test]
+    fn chrome_in_a_profile_is_asked_for_as_chrome_colon_name() {
+        assert_eq!(chrome_profile_named("Chrome: Personal"), Some("Personal"));
+        assert_eq!(
+            chrome_profile_named("Google Chrome : Work Stuff"),
+            Some("Work Stuff")
+        );
+        assert_eq!(chrome_profile_named("Chrome:"), None);
+        assert_eq!(chrome_profile_named("Google Chrome"), None);
+        assert_eq!(chrome_profile_named("Notes: shopping"), None);
+        assert_eq!(program_to_open("Chrome: Personal"), "chrome");
+    }
+
+    #[test]
+    fn a_chrome_profile_is_found_by_the_name_chrome_shows() {
+        let state = r#"{"profile":{"info_cache":{
+            "Default":{"name":"Work","gaia_given_name":"Sam"},
+            "Profile 2":{"name":"Personal"},
+            "Profile 3":{"name":"Sam"},
+            "Profile 4":{"name":"Person 1","gaia_given_name":"Alex"},
+            "Profile 5":{"name":"Person 2","gaia_given_name":"Alex"}}}}"#;
+        let folder = |name| chrome_profile_folder(state, name);
+        assert_eq!(folder("PERSONAL").as_deref(), Ok("Profile 2"));
+        // A profile's own name wins over another profile's account name.
+        assert_eq!(folder("sam").as_deref(), Ok("Profile 3"));
+        assert!(folder("Alex").unwrap_err().contains("more than one"));
+        assert!(folder("nobody").unwrap_err().contains("no profile named"));
+        assert!(chrome_profile_folder("not json", "Personal").is_err());
+        let mut names = chrome_profile_names(state);
+        names.sort();
+        assert_eq!(names, ["Person 1", "Person 2", "Personal", "Sam", "Work"]);
     }
 
     #[test]
