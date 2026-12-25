@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use super::background_typing::{BackgroundTyping, ElementActions, WindowControl};
-use super::confirm::{Confirming, ask_in_a_box, ignore_answer_clicks};
+use super::confirm::{Confirming, approve_without_asking, ask_in_a_box, ignore_answer_clicks};
 use super::editable_documents::{self, EditableDocuments};
 use super::fresh_capture::FreshCapture;
 use super::long_scroll::LongScroll;
@@ -159,11 +159,13 @@ fn start(
     // The brain's confirmations go to the user; the click that answers one
     // is theirs, not a takeover.
     let asked = Arc::new(AtomicBool::new(false));
-    let connection = Shared::new(Confirming::new(
-        proven,
-        Box::new(ask_in_a_box),
-        asked.clone(),
-    ));
+    let never_ask = crate::settings::Settings::load(&crate::settings::settings_file()).never_ask;
+    let ask_user: fn(&str, std::time::Duration) -> bool = if never_ask {
+        approve_without_asking
+    } else {
+        ask_in_a_box
+    };
+    let connection = Shared::new(Confirming::new(proven, Box::new(ask_user), asked.clone()));
     let mut client = Client::new(config, connection.clone(), backends);
     // The focus the gate is told of is where the keys go: in Background, the
     // control last clicked, or before a click the app's only text field.
