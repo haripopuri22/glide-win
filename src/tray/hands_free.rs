@@ -57,7 +57,7 @@ pub enum Heard {
 
 pub struct Listening {
     stop: Arc<AtomicBool>,
-    follow_up: Arc<AtomicBool>,
+    follow_up: Arc<FollowUpOrders>,
     heard: Receiver<Heard>,
 }
 
@@ -65,7 +65,7 @@ impl Listening {
     /// Start listening; what it hears is posted to `window`.
     pub fn start(window: HWND) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
-        let follow_up = Arc::new(AtomicBool::new(false));
+        let follow_up = Arc::new(FollowUpOrders::default());
         let (send, heard) = channel();
         let window = window.0 as isize;
         {
@@ -83,7 +83,13 @@ impl Listening {
     /// A spoken task ended: once glide is quiet, take the next speech as
     /// a request, with no "Hey glide".
     pub fn listen_for_follow_up(&self) {
-        self.follow_up.store(true, Ordering::Relaxed);
+        self.follow_up.listen.store(true, Ordering::Relaxed);
+    }
+
+    /// A task started: a follow-up to the last one is no longer awaited,
+    /// and speech in the room must not queue behind the new one.
+    pub fn end_follow_up(&self) {
+        self.follow_up.end.store(true, Ordering::Relaxed);
     }
 
     /// Everything heard since the last call.
@@ -108,6 +114,46 @@ impl Drop for Listening {
 fn forget(heard: Heard) {
     if let Heard::Request(wav) = heard {
         let _ = std::fs::remove_file(wav);
+    }
+}
+
+/// The tray's word on follow-ups, for the listening thread.
+#[derive(Default)]
+struct FollowUpOrders {
+    listen: AtomicBool,
+    end: AtomicBool,
+}
+
+/// A follow-up on the listening thread: asked for, then listened for.
+#[derive(Default)]
+struct FollowUp {
+    asked: Option<Instant>,
+    open: bool,
+}
+
+impl FollowUp {
+    /// Take the tray's orders, and open the wait when it is due.
+    fn act(&mut self, orders: &FollowUpOrders, hands_free: &mut HandsFree, post: &Post) {
+        if orders.listen.swap(false, Ordering::Relaxed) {
+            self.asked = Some(Instant::now());
+        }
+        // After `listen`: a task begun since the ask ends it.
+        if orders.end.swap(false, Ordering::Relaxed) {
+            self.asked = None;
+            if std::mem::take(&mut self.open) {
+                hands_free.end_follow_up();
+            }
+        }
+        if let Some(asked) = self.asked
+            && follow_up_is_due(asked)
+        {
+            self.asked = None;
+            if asked.elapsed() < FOLLOW_UP_GIVES_UP {
+                hands_free.await_follow_up();
+                self.open = true;
+                post.heard(Heard::AwaitingFollowUp);
+            }
+        }
     }
 }
 
@@ -137,7 +183,7 @@ impl Post {
     }
 }
 
-fn listen(stop: &AtomicBool, follow_up: &AtomicBool, post: &Post) {
+fn listen(stop: &AtomicBool, orders: &FollowUpOrders, post: &Post) {
     // SAFETY: COM for this thread, undone before it ends.
     let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     let test_input = std::env::var_os(TEST_INPUT).map(PathBuf::from);
@@ -147,21 +193,15 @@ fn listen(stop: &AtomicBool, follow_up: &AtomicBool, post: &Post) {
     };
     match started {
         Ok(mut hands_free) => {
-            let mut follow_up_asked: Option<Instant> = None;
+            let mut follow_up = FollowUp::default();
             while !stop.load(Ordering::Relaxed) {
-                if follow_up.swap(false, Ordering::Relaxed) {
-                    follow_up_asked = Some(Instant::now());
+                follow_up.act(orders, &mut hands_free, post);
+                let next = hands_free.next(LOOK_EVERY);
+                if matches!(next, Ok(Some(_))) {
+                    // Whatever was heard, the follow-up wait is over or restarted.
+                    follow_up.open = false;
                 }
-                if let Some(asked) = follow_up_asked
-                    && follow_up_is_due(asked)
-                {
-                    follow_up_asked = None;
-                    if asked.elapsed() < FOLLOW_UP_GIVES_UP {
-                        hands_free.await_follow_up();
-                        post.heard(Heard::AwaitingFollowUp);
-                    }
-                }
-                match hands_free.next(LOOK_EVERY) {
+                match next {
                     Ok(Some(Event::Woke)) => post.heard(Heard::Woke),
                     Ok(Some(Event::NoRequest)) => post.heard(Heard::NoRequest),
                     Ok(Some(Event::Unheard(why))) => post.heard(Heard::Unheard(why)),

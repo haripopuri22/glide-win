@@ -774,6 +774,7 @@ fn start_request(
             });
             show_output(&echo);
             set_running(true);
+            super::shell::end_follow_up();
             // Full-screen Drive types into the window in front: never this one.
             if mode == TaskMode::Drive && app.trim().is_empty() {
                 hide(window);

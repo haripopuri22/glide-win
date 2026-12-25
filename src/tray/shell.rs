@@ -584,7 +584,7 @@ fn hands_free_heard() {
             hands_free::Heard::AwaitingFollowUp => {
                 // A task started meanwhile (typed): no follow-up to it.
                 if popover::task_running() {
-                    with_tray(|tray| tray.awaiting_follow_up = false);
+                    end_follow_up();
                 } else {
                     popover::show_listening(&status, FOLLOW_UP_LINE);
                 }
@@ -619,6 +619,16 @@ pub fn listen_for_follow_up() {
     with_tray(|tray| {
         if let Some(listening) = &tray.hands_free {
             listening.listen_for_follow_up();
+        }
+    });
+}
+
+/// A task started: no follow-up to the last one is listened for.
+pub fn end_follow_up() {
+    with_tray(|tray| {
+        tray.awaiting_follow_up = false;
+        if let Some(listening) = &tray.hands_free {
+            listening.end_follow_up();
         }
     });
 }

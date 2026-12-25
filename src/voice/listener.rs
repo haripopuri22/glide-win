@@ -153,6 +153,16 @@ impl HandsFree {
         }
     }
 
+    /// The follow-up is no longer awaited: dictation goes off, with no
+    /// NoRequest for it.
+    pub fn end_follow_up(&mut self) {
+        self.wake.stop_waiting();
+        self.awaiting = false;
+        if let Err(e) = self.listener.hear_anything(false) {
+            eprintln!("hands-free: {e}");
+        }
+    }
+
     /// A request may still come: the wait is on, or speech begun in it
     /// is still being said.
     fn is_awaiting(&self) -> bool {
