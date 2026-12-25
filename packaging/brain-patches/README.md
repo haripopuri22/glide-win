@@ -50,7 +50,8 @@ commit pinned in Cargo.toml, with these patches applied in name order by
   it the model opened apps through Win+R and Start search, which ask for
   a confirmation and type into Windows' own search.
 - `return-asks-setting.patch`: with `GLIDE_RETURN_ASKS=off`, which glide
-  sets when the user turns off **Ask before Enter in text boxes**, a plain
+  sets unless the user ticks **Ask before Enter in text boxes** (off by
+  default since 1.0.14), a plain
   Return (Shift at most) into a text box the client named no longer asks
   because Return there may send. Unknown focus still asks (it may be a
   Delete button); `focus-report-wait.patch` then waits for glide's focus

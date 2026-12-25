@@ -189,7 +189,7 @@ fn spawn(launch: &Launch, owner: Option<&OwnerToken>) -> Result<Child, StartErro
     // Always set, so a stray one in this environment never overrules it.
     command.env(
         RETURN_ASKS_ENV,
-        if settings.enter_asks_off { "off" } else { "on" },
+        if settings.enter_asks { "on" } else { "off" },
     );
     without_console_window(&mut command);
     command.spawn().map_err(StartError::Spawn)

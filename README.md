@@ -68,11 +68,11 @@ uninstalling.
 
 Drive asks once whether glide may use your mouse and keyboard, asks again
 before a step that sends, deletes or closes an app (the box counts down
-five minutes; no answer means no). An Enter in a text box asks too, since
-in a chat box it sends: turn off **Ask before Enter in text boxes** in the
-tray menu to let a plain Enter in a text box run; Ctrl+Enter, buttons named
-Send, Delete or Pay, Enter where glide cannot see what has focus, and steps
-the safety check scores risky still ask. With the whole screen shared, it never types into a terminal or
+five minutes; no answer means no). A plain Enter in a text box (a search)
+runs without asking; to have it ask too, since in a chat box Enter sends,
+tick **Ask before Enter in text boxes** in the tray menu. Ctrl+Enter,
+buttons named Send, Delete or Pay, Enter where glide cannot see what has
+focus, and steps the safety check scores risky always ask. With the whole screen shared, it never types into a terminal or
 a launcher that runs what is typed. **Esc twice stops everything.**
 
 ## Models
