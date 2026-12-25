@@ -163,7 +163,7 @@ A plain Enter in a text box runs without asking, so a search goes on by
 itself. glide cannot tell a search box from a chat box, where Enter sends:
 tick **Ask before Enter in text boxes** in the tray menu to have it ask
 there too (Ctrl+Enter, a Send, Delete or Pay button, and an Enter where
-glide cannot see what has focus always ask; the switch is greyed while a task or Live runs, since changing
+glide cannot see what has focus always ask, unless every box is off, below; the switch is greyed while a task or Live runs, since changing
 it starts the brain again). As with
 any smart speaker, glide cannot tell your voice from another's: with Drive
 picked, anyone in the room, or a video or call playing aloud, can start a task
@@ -200,6 +200,16 @@ sees.
 **Esc twice** within a second stops everything, in every mode. It may not
 reach glide while a window running as administrator has focus: click another
 window first.
+
+**No boxes at all (full takeover).** Add the line `confirm=never` to
+`%LOCALAPPDATA%\glide\settings.txt` and start glide again. Every step then
+runs without asking, sending, deleting, paying and closing apps included;
+each one is written to the task's output as `ran without asking`. Use it
+only on your own PC and accounts: a misheard request, or a page or email
+written to steer the model, can then send or delete with nothing to stop
+it but **Esc twice**. Remove the line to have the boxes back. glide still
+never types into a terminal or a launcher with the whole screen shared,
+and never sends keys to a window that is not in front.
 
 ## Permissions
 

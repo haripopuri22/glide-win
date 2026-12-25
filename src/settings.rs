@@ -32,6 +32,10 @@ pub struct Settings {
     /// each one stopped hands-free work. Send, Delete or Pay buttons,
     /// Ctrl+Enter and an Enter where focus is unknown ask either way.
     pub enter_asks: bool,
+    /// Never ask before a step (`confirm=never`): sending, deleting, paying
+    /// and closing apps run as any other step. Off unless set by hand: then
+    /// only Esc twice stops a wrong step.
+    pub never_ask: bool,
 }
 
 impl Settings {
@@ -51,6 +55,9 @@ impl Settings {
                 Some(("app", value)) => settings.app = non_empty(value),
                 Some(("replies", value)) => settings.silent_replies = value.trim() == "silent",
                 Some(("talk_key", value)) => settings.talk_key_off = value.trim() == "off",
+                Some(("confirm", value)) => {
+                    settings.never_ask = value.trim().eq_ignore_ascii_case("never")
+                }
                 Some(("enter_asks", value)) => {
                     // Any value but "off" asks: a typo keeps the safety box.
                     settings.enter_asks = !value.trim().eq_ignore_ascii_case("off")
@@ -87,6 +94,9 @@ impl Settings {
         }
         if self.talk_key_off {
             text.push_str("talk_key=off\n");
+        }
+        if self.never_ask {
+            text.push_str("confirm=never\n");
         }
         if self.enter_asks {
             text.push_str("enter_asks=on\n");
@@ -174,6 +184,13 @@ mod tests {
     }
 
     #[test]
+    fn steps_are_asked_about_unless_confirm_is_never() {
+        assert!(!Settings::parse("").never_ask);
+        assert!(!Settings::parse("confirm=sometimes").never_ask);
+        assert!(Settings::parse("confirm=Never").never_ask);
+    }
+
+    #[test]
     fn enter_asks_only_when_turned_on() {
         assert!(!Settings::parse("").enter_asks);
         assert!(!Settings::parse("enter_asks=off").enter_asks);
@@ -247,6 +264,7 @@ mod tests {
             silent_replies: true,
             talk_key_off: true,
             enter_asks: true,
+            never_ask: true,
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);

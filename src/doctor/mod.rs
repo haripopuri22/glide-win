@@ -103,6 +103,8 @@ pub struct Facts {
     /// Whether Windows' speech engine can listen for "Hey glide"; None
     /// when hands-free is off, so not checked.
     pub hands_free: Option<Result<(), String>>,
+    /// `confirm=never`: glide asks before no step.
+    pub never_ask: bool,
 }
 
 impl Facts {
@@ -163,6 +165,7 @@ pub fn checks(facts: &Facts) -> Vec<Check> {
     found.push(tray(facts));
     found.push(talk_key(facts));
     found.push(hands_free(facts));
+    found.extend(never_ask(facts));
     found.extend(smart_app_control(facts));
     found
 }
@@ -385,6 +388,15 @@ fn hands_free(facts: &Facts) -> Check {
     }
 }
 
+fn never_ask(facts: &Facts) -> Option<Check> {
+    facts.never_ask.then(|| {
+        Check::warn(
+            "every box is off (confirm=never): glide sends, deletes and pays without asking",
+            "remove the line confirm=never from %LOCALAPPDATA%\\glide\\settings.txt to have the boxes back",
+        )
+    })
+}
+
 fn smart_app_control(facts: &Facts) -> Option<Check> {
     facts.smart_app_control_on.then(|| {
         Check::warn(
@@ -459,6 +471,7 @@ mod tests {
             talk_key: TalkKey::HeldByGlide,
             smart_app_control_on: false,
             hands_free: Some(Ok(())),
+            never_ask: false,
         }
     }
 
@@ -548,6 +561,25 @@ mod tests {
             .unwrap();
         assert_eq!(mic.status, Status::Fail);
         assert!(mic.fix.unwrap().contains("ms-settings:privacy-microphone"));
+    }
+
+    #[test]
+    fn every_box_off_is_warned_about() {
+        let never = Facts {
+            never_ask: true,
+            ..healthy()
+        };
+        let warned = checks(&never);
+        let line = warned
+            .iter()
+            .find(|c| c.what.contains("confirm=never"))
+            .unwrap();
+        assert_eq!(line.status, Status::Warn);
+        assert!(
+            !checks(&healthy())
+                .iter()
+                .any(|c| c.what.contains("confirm=never"))
+        );
     }
 
     #[test]

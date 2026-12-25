@@ -147,6 +147,13 @@ fn is_key(kind: UserEventKind) -> bool {
 #[cfg(windows)]
 static BOXES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// `confirm=never` in settings: every step runs unasked. Each one is said
+/// in the task's output, so what ran without a box can be read after.
+pub fn approve_without_asking(summary: &str, _countdown: Duration) -> bool {
+    eprintln!("ran without asking (confirm=never): {summary}");
+    true
+}
+
 /// Ask in a topmost Yes/No box, No by default; no answer in time is no.
 #[cfg(windows)]
 pub fn ask_in_a_box(summary: &str, countdown: Duration) -> bool {

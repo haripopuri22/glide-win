@@ -47,6 +47,7 @@ pub fn gather() -> Facts {
         hands_free: Settings::load(&settings_file())
             .hands_free
             .then(speech_engine_ready),
+        never_ask: Settings::load(&settings_file()).never_ask,
     }
 }
 

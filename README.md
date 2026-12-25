@@ -75,7 +75,10 @@ five minutes; no answer means no). A plain Enter in a text box (a search)
 runs without asking; to have it ask too, since in a chat box Enter sends,
 tick **Ask before Enter in text boxes** in the tray menu. Ctrl+Enter,
 buttons named Send, Delete or Pay, Enter where glide cannot see what has
-focus, and steps the safety check scores risky always ask. With the whole screen shared, it never types into a terminal or
+focus, and steps the safety check scores risky always ask, unless you
+turn every box off: `confirm=never` in `%LOCALAPPDATA%\glide\settings.txt`
+lets glide send, delete, pay and close apps without asking (each such step
+is written to the task's output). Only Esc twice stops a wrong step then. With the whole screen shared, it never types into a terminal or
 a launcher that runs what is typed. **Esc twice stops everything.**
 
 ## Models
