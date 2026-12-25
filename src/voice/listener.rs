@@ -142,6 +142,17 @@ impl HandsFree {
         Ok(event.or_else(|| (was_awaiting && !self.awaiting).then_some(Event::NoRequest)))
     }
 
+    /// Take the next speech as a request, with no wake phrase: a task just
+    /// ended. Dictation goes on now; the wait ends as a lone wake phrase's.
+    pub fn await_follow_up(&mut self) {
+        self.wake.await_follow_up(Instant::now());
+        self.awaiting = true;
+        if let Err(e) = self.listener.hear_anything(true) {
+            // Tried again on the next call to `next`.
+            eprintln!("hands-free: {e}");
+        }
+    }
+
     /// A request may still come: the wait is on, or speech begun in it
     /// is still being said.
     fn is_awaiting(&self) -> bool {

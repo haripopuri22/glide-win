@@ -945,11 +945,13 @@ fn take_task_events() {
             }
             TaskEvent::Finished(code) => {
                 remember_task(code == Some(0));
-                if let Some(Some(speech)) = with_popover(|p| {
+                let (speech, was_live) = with_popover(|p| {
                     p.task = None;
-                    p.live = false;
-                    p.speech.take()
-                }) {
+                    (p.speech.take(), std::mem::take(&mut p.live))
+                })
+                .unwrap_or((None, false));
+                let spoken = speech.is_some();
+                if let Some(speech) = speech {
                     let _ = std::fs::remove_file(speech);
                 }
                 show_output(&finished_line(code));
@@ -961,6 +963,10 @@ fn take_task_events() {
                 set_running(task_running());
                 if !task_running() {
                     super::shell::resume_agents();
+                    // Said, done, not stopped: the user may go on by voice.
+                    if spoken && !was_live && code == Some(0) && stop_pressed != Some(true) {
+                        super::shell::listen_for_follow_up();
+                    }
                 }
             }
         }

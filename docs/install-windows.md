@@ -142,6 +142,13 @@ mode picked in the popover: pick **Drive** for glide to open, click and type
 on its own. glide keeps the mode and app of your last task for the next time
 it starts. Windows' own speech engine listens for the wake phrase, on your PC;
 only what you say after it is sent, as a held Ctrl+Space would send it.
+**Follow-ups:** after a spoken task is done, once glide has stopped
+speaking, it shows **listening for a follow-up...** for about 8 seconds:
+say the next step ("now open the second one") with no "Hey glide". The
+brain sees your recent tasks, so "it" and "that one" work. Say nothing and
+it goes back to waiting for "Hey glide"; speech in the room then counts as
+a request too. A typed task, a Live conversation, or a task that was
+stopped or failed is not followed by this.
 It needs Windows' English (United States) speech language
 (`start ms-settings:speech`); `glide doctor` says whether it is there. Drive
 still asks, in a box, before a step that closes, sends or deletes; the
