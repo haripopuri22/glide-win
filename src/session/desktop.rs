@@ -160,12 +160,25 @@ fn start(
     // is theirs, not a takeover.
     let asked = Arc::new(AtomicBool::new(false));
     let never_ask = crate::settings::Settings::load(&crate::settings::settings_file()).never_ask;
-    let ask_user: fn(&str, std::time::Duration) -> bool = if never_ask {
-        approve_without_asking
+    let connection = if never_ask {
+        eprintln!(
+            "every box is off (confirm=never in settings.txt): glide sends, deletes and pays without asking. Esc twice stops it."
+        );
+        // No box is shown, so no click answers one: a click or a move right
+        // after such a step is the user taking over, and must count.
+        let unseen = Arc::new(AtomicBool::new(false));
+        Shared::new(Confirming::new(
+            proven,
+            Box::new(approve_without_asking),
+            unseen,
+        ))
     } else {
-        ask_in_a_box
+        Shared::new(Confirming::new(
+            proven,
+            Box::new(ask_in_a_box),
+            asked.clone(),
+        ))
     };
-    let connection = Shared::new(Confirming::new(proven, Box::new(ask_user), asked.clone()));
     let mut client = Client::new(config, connection.clone(), backends);
     // The focus the gate is told of is where the keys go: in Background, the
     // control last clicked, or before a click the app's only text field.
