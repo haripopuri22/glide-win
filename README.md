@@ -96,7 +96,9 @@ Max plans cannot be the model: Freefall needs an API key.
   "Hey glide, open Notepad"; pick **Drive** once first (glide keeps the mode
   and app of your last task). Windows' own speech engine listens for the wake
   phrase offline; only what follows it is sent. Spoken requests queue (up to
-  3) behind a running task.
+  3) behind a running task. After a spoken task is done and glide has
+  stopped speaking, it listens about 8 s for a follow-up: just say "now open
+  the second one", no "Hey glide" needed.
 - **Live mode (preview):** a spoken conversation with a real-time model that
   sees the screen, as in Freefall: right-click the icon, **Talk with Live
   (preview)**, with `GEMINI_API_KEY` saved. It uses the mode and app picked

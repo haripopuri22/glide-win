@@ -45,6 +45,9 @@ pub const LEAST_REQUEST_CONFIDENCE: f32 = 0.2;
 /// How long "Hey glide" said alone waits for the request, from when it
 /// began: saying it and the silence after it take about 2 s of this.
 pub const FOLLOW_UP: Duration = Duration::from_secs(10);
+/// How long glide listens for a follow-up after a spoken task, once it
+/// stopped speaking: "now open the second one", with no "Hey glide".
+pub const AFTER_TASK: Duration = Duration::from_secs(8);
 /// Greetings with no request in them, dictated while a request is awaited:
 /// the wake phrase again, or a bare "hey" or "okay".
 const GREETINGS: [&str; 3] = ["hey glide", "hey", "okay"];
@@ -149,6 +152,12 @@ impl Wake {
             self.awaiting_until = None;
         }
         Next::Ignore
+    }
+
+    /// After a spoken task: the next speech is a request, as after a lone
+    /// "Hey glide", for `AFTER_TASK` from `now`.
+    pub fn await_follow_up(&mut self, now: Instant) {
+        self.awaiting_until = Some(now + AFTER_TASK);
     }
 
     /// Stop waiting for a request: the one awaited was heard, if not
@@ -308,6 +317,21 @@ mod tests {
             Next::Send
         );
         assert!(!wake_logic.is_awaiting(later));
+    }
+
+    #[test]
+    fn after_a_task_the_next_utterance_is_a_request_until_the_wait_ends() {
+        let mut wake_logic = Wake::default();
+        let now = Instant::now();
+        wake_logic.await_follow_up(now);
+        let follow_up = dictated("Now open the second one.", 0.4);
+        assert_eq!(wake_logic.heard(&dictated("okay", 0.8), now), Next::Ignore);
+        assert_eq!(
+            wake_logic.heard(&follow_up, now + AFTER_TASK / 2),
+            Next::Send
+        );
+        wake_logic.await_follow_up(now);
+        assert_eq!(wake_logic.heard(&follow_up, now + AFTER_TASK), Next::Ignore);
     }
 
     #[test]

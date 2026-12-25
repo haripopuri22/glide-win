@@ -75,6 +75,7 @@ const AFTER_PUSH_TO_TALK: Duration = Duration::from_secs(2);
 const AFTER_SPEAKING: Duration = Duration::from_secs(2);
 /// What hands-free listening says when "Hey glide" was heard alone.
 const WOKE_LINE: &str = "listening... say what to do";
+const FOLLOW_UP_LINE: &str = "listening for a follow-up... just say it, no \"Hey glide\" needed";
 /// The Model submenu's items are this plus their place in `MODELS`.
 const MENU_FIRST_MODEL: usize = 100;
 
@@ -99,6 +100,8 @@ struct Tray {
     agents_note: Option<String>,
     /// Whether to listen for "Hey glide" (saved in settings).
     hands_free_on: bool,
+    /// Hands-free listens for a follow-up to the last task now.
+    awaiting_follow_up: bool,
     /// glide's replies are said aloud.
     replies_on: bool,
     /// Hold-to-talk (Ctrl+Space) is wanted; the tray may still not hold it.
@@ -179,6 +182,7 @@ fn open() -> Result<(), String> {
             agents: None,
             agents_note: None,
             hands_free_on: settings.hands_free,
+            awaiting_follow_up: false,
             replies_on: !settings.silent_replies,
             talk_key_on: !settings.talk_key_off,
             enter_asks_on: !settings.enter_asks_off,
@@ -566,9 +570,29 @@ fn hands_free_heard() {
         let Some(status) = with_tray(|tray| tray.status.clone()) else {
             return;
         };
+        let after_task = with_tray(|tray| {
+            std::mem::replace(
+                &mut tray.awaiting_follow_up,
+                matches!(heard, hands_free::Heard::AwaitingFollowUp),
+            )
+        })
+        .unwrap_or(false);
         match heard {
             hands_free::Heard::Woke => {
                 popover::show_listening(&status, WOKE_LINE);
+            }
+            hands_free::Heard::AwaitingFollowUp => {
+                // A task started meanwhile (typed): no follow-up to it.
+                if popover::task_running() {
+                    end_follow_up();
+                } else {
+                    popover::show_listening(&status, FOLLOW_UP_LINE);
+                }
+            }
+            hands_free::Heard::NoRequest if after_task => {
+                popover::show_talk_ended(
+                    "(no follow-up heard: say \"Hey glide\" for the next request)",
+                );
             }
             hands_free::Heard::NoRequest => {
                 popover::show_talk_ended("(no request heard after \"Hey glide\")");
@@ -587,6 +611,26 @@ fn hands_free_heard() {
             }
         }
     }
+}
+
+/// A spoken task ended well, with none waiting: hands-free, when on,
+/// listens for a follow-up to it.
+pub fn listen_for_follow_up() {
+    with_tray(|tray| {
+        if let Some(listening) = &tray.hands_free {
+            listening.listen_for_follow_up();
+        }
+    });
+}
+
+/// A task started: no follow-up to the last one is listened for.
+pub fn end_follow_up() {
+    with_tray(|tray| {
+        tray.awaiting_follow_up = false;
+        if let Some(listening) = &tray.hands_free {
+            listening.end_follow_up();
+        }
+    });
 }
 
 /// Turn other agents' access on or off, and save the choice.

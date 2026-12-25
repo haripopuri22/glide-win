@@ -5,6 +5,10 @@
 //! "Hey glide" alone shows that glide is listening; a request is saved as
 //! a push to talk is, and runs as one.
 //!
+//! After a spoken task, `listen_for_follow_up` takes the next speech as a
+//! request with no "Hey glide", for a few seconds once glide has stopped
+//! speaking (its own voice is not a request).
+//!
 //! `GLIDE_HANDS_FREE_WAV`, for tests: listen to that WAV file instead of
 //! the microphone, then stop quietly at its end.
 
@@ -12,7 +16,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
@@ -22,16 +26,25 @@ use super::talk_key;
 use crate::voice::Recording;
 use crate::voice::hold::SHORTEST_TALK;
 use crate::voice::listener::{Event, HandsFree};
+use crate::voice::speaker;
 
 /// Posted to the tray window when the listener heard something for it.
 pub const WM_HANDS_FREE: u32 = WM_APP + 3;
 /// How often the thread looks at its stop flag.
 const LOOK_EVERY: Duration = Duration::from_millis(250);
 const TEST_INPUT: &str = "GLIDE_HANDS_FREE_WAV";
+/// A follow-up is listened for once glide has been quiet this long: its
+/// last reply may still be on its way to the speakers.
+const QUIET_BEFORE_FOLLOW_UP: Duration = Duration::from_secs(2);
+/// A follow-up asked for longer ago than this is dropped: glide spoke on
+/// and on, and the moment for it passed.
+const FOLLOW_UP_GIVES_UP: Duration = Duration::from_secs(90);
 
 pub enum Heard {
     /// "Hey glide" alone: say that glide is listening.
     Woke,
+    /// After a task: glide listens for a follow-up, no "Hey glide" needed.
+    AwaitingFollowUp,
     /// No request came after it.
     NoRequest,
     /// A request was heard, but not its sound.
@@ -44,6 +57,7 @@ pub enum Heard {
 
 pub struct Listening {
     stop: Arc<AtomicBool>,
+    follow_up: Arc<FollowUpOrders>,
     heard: Receiver<Heard>,
 }
 
@@ -51,13 +65,31 @@ impl Listening {
     /// Start listening; what it hears is posted to `window`.
     pub fn start(window: HWND) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
+        let follow_up = Arc::new(FollowUpOrders::default());
         let (send, heard) = channel();
         let window = window.0 as isize;
         {
             let stop = Arc::clone(&stop);
-            std::thread::spawn(move || listen(&stop, &Post { send, window }));
+            let follow_up = Arc::clone(&follow_up);
+            std::thread::spawn(move || listen(&stop, &follow_up, &Post { send, window }));
         }
-        Self { stop, heard }
+        Self {
+            stop,
+            follow_up,
+            heard,
+        }
+    }
+
+    /// A spoken task ended: once glide is quiet, take the next speech as
+    /// a request, with no "Hey glide".
+    pub fn listen_for_follow_up(&self) {
+        self.follow_up.listen.store(true, Ordering::Relaxed);
+    }
+
+    /// A task started: a follow-up to the last one is no longer awaited,
+    /// and speech in the room must not queue behind the new one.
+    pub fn end_follow_up(&self) {
+        self.follow_up.end.store(true, Ordering::Relaxed);
     }
 
     /// Everything heard since the last call.
@@ -82,6 +114,46 @@ impl Drop for Listening {
 fn forget(heard: Heard) {
     if let Heard::Request(wav) = heard {
         let _ = std::fs::remove_file(wav);
+    }
+}
+
+/// The tray's word on follow-ups, for the listening thread.
+#[derive(Default)]
+struct FollowUpOrders {
+    listen: AtomicBool,
+    end: AtomicBool,
+}
+
+/// A follow-up on the listening thread: asked for, then listened for.
+#[derive(Default)]
+struct FollowUp {
+    asked: Option<Instant>,
+    open: bool,
+}
+
+impl FollowUp {
+    /// Take the tray's orders, and open the wait when it is due.
+    fn act(&mut self, orders: &FollowUpOrders, hands_free: &mut HandsFree, post: &Post) {
+        if orders.listen.swap(false, Ordering::Relaxed) {
+            self.asked = Some(Instant::now());
+        }
+        // After `listen`: a task begun since the ask ends it.
+        if orders.end.swap(false, Ordering::Relaxed) {
+            self.asked = None;
+            if std::mem::take(&mut self.open) {
+                hands_free.end_follow_up();
+            }
+        }
+        if let Some(asked) = self.asked
+            && follow_up_is_due(asked)
+        {
+            self.asked = None;
+            if asked.elapsed() < FOLLOW_UP_GIVES_UP {
+                hands_free.await_follow_up();
+                self.open = true;
+                post.heard(Heard::AwaitingFollowUp);
+            }
+        }
     }
 }
 
@@ -111,7 +183,7 @@ impl Post {
     }
 }
 
-fn listen(stop: &AtomicBool, post: &Post) {
+fn listen(stop: &AtomicBool, orders: &FollowUpOrders, post: &Post) {
     // SAFETY: COM for this thread, undone before it ends.
     let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     let test_input = std::env::var_os(TEST_INPUT).map(PathBuf::from);
@@ -121,8 +193,15 @@ fn listen(stop: &AtomicBool, post: &Post) {
     };
     match started {
         Ok(mut hands_free) => {
+            let mut follow_up = FollowUp::default();
             while !stop.load(Ordering::Relaxed) {
-                match hands_free.next(LOOK_EVERY) {
+                follow_up.act(orders, &mut hands_free, post);
+                let next = hands_free.next(LOOK_EVERY);
+                if matches!(next, Ok(Some(_))) {
+                    // Whatever was heard, the follow-up wait is over or restarted.
+                    follow_up.open = false;
+                }
+                match next {
                     Ok(Some(Event::Woke)) => post.heard(Heard::Woke),
                     Ok(Some(Event::NoRequest)) => post.heard(Heard::NoRequest),
                     Ok(Some(Event::Unheard(why))) => post.heard(Heard::Unheard(why)),
@@ -146,6 +225,14 @@ fn listen(stop: &AtomicBool, post: &Post) {
         // SAFETY: pairs the CoInitializeEx above, on this thread.
         unsafe { CoUninitialize() };
     }
+}
+
+/// Whether the follow-up asked for at `asked` is to be listened for now,
+/// or given up: glide has been quiet a moment, or spoke too long.
+fn follow_up_is_due(asked: Instant) -> bool {
+    let quiet =
+        asked.elapsed() >= QUIET_BEFORE_FOLLOW_UP && !speaker::spoke_within(QUIET_BEFORE_FOLLOW_UP);
+    quiet || asked.elapsed() >= FOLLOW_UP_GIVES_UP
 }
 
 /// A request saved as a push to talk; too short to be speech, none.
