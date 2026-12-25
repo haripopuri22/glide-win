@@ -49,11 +49,27 @@ const LAUNCHERS: &[(&[&str], &str, &str)] = &[
         "explorer",
     ),
     (&["command prompt"], "cmd", "cmd"),
-    // With more than one profile, Start lists Chrome per profile ("hari -
-    // Chrome") and Edge likewise: the name the model uses matches none.
-    (&["google chrome", "chrome"], "chrome", "chrome"),
-    (&["microsoft edge", "edge", "msedge"], "msedge", "msedge"),
 ];
+
+/// Programs to start for names Start does not list as one app: with more
+/// than one profile, Start lists Chrome per profile ("hari - Chrome"), and
+/// Edge likewise, so the model's "Google Chrome" matched none. Only to open
+/// one, never to pick the window to share: background browser processes
+/// and installed web apps (Outlook, YouTube) run as the same programs. The
+/// browser opens with its last-used profile.
+const OPEN_ONLY: &[(&[&str], &str)] = &[
+    (&["google chrome", "chrome"], "chrome"),
+    (&["microsoft edge", "edge", "msedge"], "msedge"),
+];
+
+/// The program that `open NAME` starts.
+pub fn program_to_open(name: &str) -> &str {
+    let stem = stem(name);
+    OPEN_ONLY
+        .iter()
+        .find(|(names, _)| names.iter().any(|n| n.eq_ignore_ascii_case(stem)))
+        .map_or_else(|| program_name(name), |(_, program)| program)
+}
 
 /// What `--private NAME` binds to: the program whose window it is.
 pub fn window_name(name: &str) -> &str {
@@ -510,7 +526,7 @@ mod windows_impl {
 
     pub fn open_named(name: &str, in_front: bool) -> Result<(), String> {
         let name = super::app_name(name);
-        let program = super::program_name(name);
+        let program = super::program_to_open(name);
         if let Some(path) = super::resolve(program, &places()) {
             return open(&path, in_front);
         }
@@ -808,12 +824,14 @@ mod tests {
     #[test]
     fn browsers_are_found_by_the_names_the_model_uses() {
         for name in ["Google Chrome", "chrome", "chrome.exe"] {
-            assert_eq!(window_name(name), "chrome");
-            assert_eq!(program_name(name), "chrome");
+            assert_eq!(program_to_open(name), "chrome");
         }
         for name in ["Microsoft Edge", "Edge", "msedge"] {
-            assert_eq!(program_name(name), "msedge");
+            assert_eq!(program_to_open(name), "msedge");
         }
+        // Opening only: which window is shared is not changed.
+        assert_eq!(window_name("Google Chrome"), "Google Chrome");
+        assert_eq!(program_to_open("Calculator"), "calc");
     }
 
     fn places_in(folder: &Path) -> Places {
