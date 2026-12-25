@@ -424,6 +424,9 @@ fn save_agents(on: bool) {
 fn show_get_started() {
     super::welcome::show(super::welcome::Tray {
         model: || with_tray(|tray| tray.model).flatten(),
+        brain_ready: || {
+            with_tray(|tray| matches!(tray.status, BrainStatus::Ready { .. })).unwrap_or(false)
+        },
         hands_free_on: || with_tray(|tray| tray.hands_free_on).unwrap_or(false),
         turn_on_hands_free: || {
             if with_tray(|tray| !tray.hands_free_on).unwrap_or(false) {

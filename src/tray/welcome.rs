@@ -11,12 +11,12 @@ use std::cell::RefCell;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, GetSysColorBrush};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
     BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CreateWindowExW, DefWindowProcW, DestroyWindow, IDCANCEL,
-    IsDialogMessageW, MSG, RegisterClassW, SW_SHOW, SetForegroundWindow, ShowWindow, WA_INACTIVE,
-    WINDOW_STYLE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WNDCLASSW, WS_CAPTION, WS_POPUP, WS_SYSMENU,
-    WS_TABSTOP,
+    IDOK, IsDialogMessageW, MSG, RegisterClassW, SW_SHOW, SetForegroundWindow, ShowWindow,
+    WA_INACTIVE, WINDOW_STYLE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WNDCLASSW, WS_CAPTION, WS_POPUP,
+    WS_SYSMENU, WS_TABSTOP,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -25,7 +25,8 @@ use crate::model::Model;
 
 const ID_MODEL: i32 = 301;
 const ID_HANDS_FREE: i32 = 302;
-const ID_OPEN: i32 = 303;
+/// The default button, so Enter opens glide.
+const ID_OPEN: i32 = IDOK.0;
 const WIDTH: i32 = 540;
 const HEIGHT: i32 = 400;
 const MARGIN: i32 = 16;
@@ -34,8 +35,10 @@ const STEP_HEIGHT: i32 = 92;
 
 /// What the tray tells the window, and does for its buttons.
 pub struct Tray {
-    /// The brain's model now, None while it starts.
+    /// The brain's model, when glide picked it (None: Freefall's own
+    /// config did, or no brain is up yet).
     pub model: fn() -> Option<&'static Model>,
+    pub brain_ready: fn() -> bool,
     pub hands_free_on: fn() -> bool,
     pub turn_on_hands_free: fn(),
     pub open_glide: fn(),
@@ -83,8 +86,11 @@ pub fn handles_dialog_key(message: &MSG) -> bool {
 }
 
 /// Where step one stands: the model glide runs, or that it runs the demo.
-fn model_line(model: Option<&Model>) -> String {
+fn model_line(model: Option<&Model>, brain_ready: bool) -> String {
     match model {
+        None if brain_ready => "Done: glide uses the model set in Freefall's own config \
+             (~/.config/freefall/config.toml). Pick another here to use glide's."
+            .into(),
         None => "glide's brain is starting...".into(),
         Some(model) if model.is_scripted() => "Not yet: glide runs a scripted demo. Paste a key \
              from OpenAI, Gemini, Anthropic, OpenRouter or DeepSeek, or pick Ollama for a model \
@@ -100,7 +106,7 @@ fn refresh() {
         let Some(w) = w else {
             return;
         };
-        let line = HSTRING::from(model_line((w.tray.model)()));
+        let line = HSTRING::from(model_line((w.tray.model)(), (w.tray.brain_ready)()));
         let listening = (w.tray.hands_free_on)();
         let button = if listening {
             w!("Listening for \"Hey glide\"")
@@ -257,13 +263,14 @@ fn create(tray: Tray) -> windows::core::Result<Welcome> {
             ),
             (MARGIN, step(2) + 20, words, 54),
         )?;
-        button(
+        let open = button(
             window,
             w!("Open glide"),
             BS_DEFPUSHBUTTON,
             (button_x, step(2)),
             ID_OPEN,
         )?;
+        let _ = SetFocus(Some(open));
         let footer_y = HEIGHT - MARGIN - 66;
         text(
             window,
@@ -327,8 +334,9 @@ mod tests {
     fn step_one_says_whether_a_real_model_is_set() {
         let demo = MODELS.iter().find(|m| m.is_scripted()).unwrap();
         let real = MODELS.iter().find(|m| !m.is_scripted()).unwrap();
-        assert!(model_line(Some(demo)).starts_with("Not yet"));
-        assert!(model_line(Some(real)).contains(real.name));
-        assert!(model_line(None).contains("starting"));
+        assert!(model_line(Some(demo), true).starts_with("Not yet"));
+        assert!(model_line(Some(real), true).contains(real.name));
+        assert!(model_line(None, false).contains("starting"));
+        assert!(model_line(None, true).contains("Freefall's own config"));
     }
 }

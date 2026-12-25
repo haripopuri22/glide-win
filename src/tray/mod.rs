@@ -3,6 +3,7 @@
 
 #[cfg(windows)]
 mod agents;
+#[cfg(windows)]
 mod controls;
 #[cfg(windows)]
 mod hands_free;
@@ -21,6 +22,7 @@ pub mod task;
 pub mod task_log;
 pub mod task_process;
 pub mod waiting;
+#[cfg(windows)]
 mod welcome;
 
 #[cfg(windows)]
