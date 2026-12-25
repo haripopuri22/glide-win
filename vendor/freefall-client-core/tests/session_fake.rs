@@ -153,6 +153,33 @@ fn commands_inherit_the_batch_frame_unless_they_name_their_own() {
 }
 
 #[test]
+fn a_step_behind_a_long_wait_keeps_its_frame() {
+    let (mut c, mut brain, _h) = session(Mode::DryRun, false);
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect(ev::FRAME_META);
+    brain.say(
+        ev::COMMANDS,
+        json!({"frame_seq": 1, "cmds": [
+            {"cmd_id": "c1", "line": "wait 150", "mode": "dry-run"},
+            {"cmd_id": "c2", "line": "press ctrl+l", "mode": "dry-run"},
+        ]}),
+    );
+    c.pump(T).unwrap();
+    // More frames than are kept arrive while it waits.
+    for _ in 0..20 {
+        assert!(c.capture_once().unwrap());
+        brain.expect("media");
+        brain.expect(ev::FRAME_META);
+    }
+    while c.results.len() < 2 {
+        c.pump(Duration::from_secs(5)).unwrap();
+    }
+    let r = brain.expect(ev::COMMAND_RESULTS)["results"].clone();
+    assert_eq!(r[1]["ok"], true, "{r}");
+}
+
+#[test]
 fn full_screen_dry_run_plans_and_posts_nothing() {
     let (mut c, mut brain, h) = session(Mode::DryRun, false);
     assert!(c.capture_once().unwrap());

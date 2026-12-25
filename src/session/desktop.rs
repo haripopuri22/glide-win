@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use super::background_typing::{BackgroundTyping, ElementActions, WindowControl};
-use super::confirm::{Confirming, ask_in_a_box, ignore_answer_clicks};
+use super::confirm::{Confirming, approve_without_asking, ask_in_a_box, ignore_answer_clicks};
 use super::editable_documents::{self, EditableDocuments};
 use super::fresh_capture::FreshCapture;
 use super::long_scroll::LongScroll;
@@ -159,11 +159,26 @@ fn start(
     // The brain's confirmations go to the user; the click that answers one
     // is theirs, not a takeover.
     let asked = Arc::new(AtomicBool::new(false));
-    let connection = Shared::new(Confirming::new(
-        proven,
-        Box::new(ask_in_a_box),
-        asked.clone(),
-    ));
+    let never_ask = crate::settings::Settings::load(&crate::settings::settings_file()).never_ask;
+    let connection = if never_ask {
+        eprintln!(
+            "every box is off (confirm=never in settings.txt): glide sends, deletes and pays without asking. Esc twice stops it."
+        );
+        // No box is shown, so no click answers one: a click or a move right
+        // after such a step is the user taking over, and must count.
+        let unseen = Arc::new(AtomicBool::new(false));
+        Shared::new(Confirming::new(
+            proven,
+            Box::new(approve_without_asking),
+            unseen,
+        ))
+    } else {
+        Shared::new(Confirming::new(
+            proven,
+            Box::new(ask_in_a_box),
+            asked.clone(),
+        ))
+    };
     let mut client = Client::new(config, connection.clone(), backends);
     // The focus the gate is told of is where the keys go: in Background, the
     // control last clicked, or before a click the app's only text field.

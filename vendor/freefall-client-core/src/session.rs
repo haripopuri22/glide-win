@@ -400,9 +400,7 @@ impl<T: Transport> Client<T> {
                 frame: size,
             },
         ));
-        while self.frames.len() > KEEP_FRAMES {
-            self.frames.pop_front();
-        }
+        self.drop_old_frames();
         if let Some(target) = self.binding() {
             self.send_table(target, seq, plan.region, size)?;
         } else if let Some(front) = self.lookup_target.as_mut() {
@@ -675,6 +673,21 @@ impl<T: Transport> Client<T> {
             self.queue.pop_front();
         }
         self.send_results()
+    }
+
+    /// Keep the newest `KEEP_FRAMES` frames, and any older one a queued
+    /// command was planned on: a step queued behind `wait 5000` twice must
+    /// still find its frame when its turn comes.
+    fn drop_old_frames(&mut self) {
+        let queued: Vec<u32> = self.queue.iter().filter_map(|c| c.frame_seq.or(c.seq)).collect();
+        let mut extra = self.frames.len().saturating_sub(KEEP_FRAMES);
+        self.frames.retain(|(seq, _)| {
+            let drop = extra > 0 && !queued.contains(seq);
+            if drop {
+                extra -= 1;
+            }
+            !drop
+        });
     }
 
     fn send_results(&mut self) -> Result<(), String> {
