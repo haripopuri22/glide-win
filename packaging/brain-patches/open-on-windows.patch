@@ -6,7 +6,7 @@
  
 +# glide-win: its Windows client opens apps too (Start menu apps by name).
 +_WINDOWS_START_LINE = "- Press win to open Start, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps."
-+_WINDOWS_OPEN_LINES = """- To open an app or a folder, or to switch to an app, write open "Name" (open "Notepad", open "Calculator", open "Character Map"). Never use Start (win), Run (win+r) or alt+tab for that: they ask the user and their keys do not reach the app you are working in.
++_WINDOWS_OPEN_LINES = """- To open an app or a folder, or to switch to an app, write open "Name" (open "Notepad", open "Calculator", open "Character Map"). Never use Start (win), Run (win+r) or alt+tab for that: they ask the user and their keys do not reach the app you are working in. To open Chrome in a profile the user names, write open "Chrome: Profile Name" (open "Chrome: Work"), which opens a new window of that profile; never pick a profile on Chrome's "Who's using Chrome?" page.
 +- Prefer keyboard shortcuts inside an app: ctrl+l focuses a browser address bar, ctrl+t opens a new tab, ctrl+n a new window or document."""
 +_WINDOWS_OPEN_COMMAND_LINE = 'open "Name"               (open an app or folder, or switch to an app: open "Notepad")\n'
 +

@@ -211,6 +211,11 @@ it but **Esc twice**. Remove the line to have the boxes back. glide still
 never types into a terminal or a launcher with the whole screen shared,
 and never sends keys to a window that is not in front.
 
+**Chrome in one of your profiles.** Say which one: "open Chrome in my
+Work profile". glide starts Chrome in that profile, with no "Who's using
+Chrome?" page, finding it by the name Chrome shows. A name Chrome does not
+have is answered with the names it does have.
+
 ## Permissions
 
 Windows asks for less than macOS:
