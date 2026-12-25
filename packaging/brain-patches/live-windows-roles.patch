@@ -1,5 +1,5 @@
 --- a/src/freefall/live/resolve.py	2026-12-25 12:08:37.929698000 +0530
-+++ b/src/freefall/live/resolve.py	2026-12-25 12:08:45.683980500 +0530
++++ b/src/freefall/live/resolve.py	2026-12-25 12:20:17.507547400 +0530
 @@ -24,7 +24,10 @@
  from ..providers.base import Message
  from ..types import Frame
@@ -8,7 +8,7 @@
 +# glide-win: the Windows client's roles (UI Automation, clients/windows
 +# uia.rs; glide's `textfield`) beside the Mac's, so a spoken "search field"
 +# finds the box in the table instead of a vision model guessing a point.
-+TEXT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "field", "textfield", "combobox"}
++TEXT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "field", "textfield", "combobox", "document"}
  BUTTON_ROLES = {
      "AXButton",
      "AXMenuButton",
@@ -48,7 +48,7 @@
 +    TEXT_ROLES
 +    | BUTTON_ROLES
 +    | {"AXCell", "AXRow", "AXMenuBarItem", "AXDisclosureTriangle", "AXImage", "AXStaticText"}
-+    | {"cell", "row", "image", "text", "slider"}
++    | {"cell", "row", "image", "text", "slider", "terminal"}
  )
  
  
