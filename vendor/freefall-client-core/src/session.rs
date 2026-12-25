@@ -677,6 +677,22 @@ impl<T: Transport> Client<T> {
         self.send_results()
     }
 
+    /// The frame a command's pixels refer to. A pointer line needs the very
+    /// frame it was planned on; a key or text line has no point on screen,
+    /// so when its frame is gone (a new window replaced the one it was
+    /// planned on) the newest frame does.
+    fn mapping_for(&self, c: &WireCommand, line: &Line) -> Result<plan::Mapping, String> {
+        let planned_on = c
+            .frame_seq
+            .or(c.seq)
+            .and_then(|seq| self.frames.iter().find(|(s, _)| *s == seq));
+        match (planned_on, line.point()) {
+            (Some((_, m)), _) => Ok(*m),
+            (None, None) => self.frames.back().map(|(_, m)| *m).ok_or_else(|| "no_frame_mapping".into()),
+            (None, Some(_)) => Err("no_frame_mapping".into()),
+        }
+    }
+
     fn send_results(&mut self) -> Result<(), String> {
         if self.finished.is_empty() {
             return Ok(());
@@ -731,13 +747,7 @@ impl<T: Transport> Client<T> {
         if let Line::Open { target } = &line {
             return self.open(target);
         }
-        let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
-        let mapping = self
-            .frames
-            .iter()
-            .find(|(s, _)| *s == seq)
-            .map(|(_, m)| *m)
-            .ok_or("no_frame_mapping")?;
+        let mapping = self.mapping_for(c, &line)?;
         let events = plan::plan(&line, &mapping)?;
         if self.cfg.mode == Mode::DryRun {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();

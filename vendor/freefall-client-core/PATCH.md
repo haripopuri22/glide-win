@@ -49,3 +49,12 @@ with nothing, so every Live click on the full screen was a grounding
 model's guess on a downscaled frame. Password fields stay out, as in every
 element table.
 
+## Keys after the window changed (glide-win)
+
+`Session::mapping_for`: a key or text line (`press ctrl+l`, `type "…"`)
+whose frame is no longer kept runs with the newest frame. Upstream refused
+it with `no_frame_mapping`, so when a new window replaced the one a step
+was planned on (Chrome's profile picker giving way to the browser), the
+key failed and the brain stopped the task. Pointer lines still need their
+own frame: a click planned on a window that is gone could land anywhere.
+

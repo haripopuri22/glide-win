@@ -153,6 +153,26 @@ fn commands_inherit_the_batch_frame_unless_they_name_their_own() {
 }
 
 #[test]
+fn keys_run_on_the_newest_frame_when_theirs_is_gone_but_clicks_do_not() {
+    let (mut c, mut brain, _h) = session(Mode::DryRun, false);
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect(ev::FRAME_META);
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "key", "line": "press ctrl+l", "frame_seq": 99, "mode": "dry-run"},
+            {"cmd_id": "text", "line": "type \"gmail\"", "frame_seq": 99, "mode": "dry-run"},
+            {"cmd_id": "click", "line": "click 10 20", "frame_seq": 99, "mode": "dry-run"},
+        ]),
+    );
+    assert_eq!(r[0]["ok"], true, "{r:?}");
+    assert_eq!(r[1]["ok"], true, "{r:?}");
+    assert_eq!(r[2]["error"], "no_frame_mapping");
+}
+
+#[test]
 fn full_screen_dry_run_plans_and_posts_nothing() {
     let (mut c, mut brain, h) = session(Mode::DryRun, false);
     assert!(c.capture_once().unwrap());
