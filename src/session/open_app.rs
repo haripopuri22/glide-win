@@ -49,6 +49,10 @@ const LAUNCHERS: &[(&[&str], &str, &str)] = &[
         "explorer",
     ),
     (&["command prompt"], "cmd", "cmd"),
+    // With more than one profile, Start lists Chrome per profile ("hari -
+    // Chrome") and Edge likewise: the name the model uses matches none.
+    (&["google chrome", "chrome"], "chrome", "chrome"),
+    (&["microsoft edge", "edge", "msedge"], "msedge", "msedge"),
 ];
 
 /// What `--private NAME` binds to: the program whose window it is.
@@ -799,6 +803,17 @@ mod tests {
             assert_eq!(program_name(name), "calc");
         }
         assert_eq!(window_name("notepad"), "notepad");
+    }
+
+    #[test]
+    fn browsers_are_found_by_the_names_the_model_uses() {
+        for name in ["Google Chrome", "chrome", "chrome.exe"] {
+            assert_eq!(window_name(name), "chrome");
+            assert_eq!(program_name(name), "chrome");
+        }
+        for name in ["Microsoft Edge", "Edge", "msedge"] {
+            assert_eq!(program_name(name), "msedge");
+        }
     }
 
     fn places_in(folder: &Path) -> Places {
