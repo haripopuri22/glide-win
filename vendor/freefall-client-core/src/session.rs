@@ -400,9 +400,7 @@ impl<T: Transport> Client<T> {
                 frame: size,
             },
         ));
-        while self.frames.len() > KEEP_FRAMES {
-            self.frames.pop_front();
-        }
+        self.drop_old_frames();
         if let Some(target) = self.binding() {
             self.send_table(target, seq, plan.region, size)?;
         } else if let Some(front) = self.lookup_target.as_mut() {
@@ -677,20 +675,19 @@ impl<T: Transport> Client<T> {
         self.send_results()
     }
 
-    /// The frame a command's pixels refer to. A pointer line needs the very
-    /// frame it was planned on; a key or text line has no point on screen,
-    /// so when its frame is gone (a new window replaced the one it was
-    /// planned on) the newest frame does.
-    fn mapping_for(&self, c: &WireCommand, line: &Line) -> Result<plan::Mapping, String> {
-        let planned_on = c
-            .frame_seq
-            .or(c.seq)
-            .and_then(|seq| self.frames.iter().find(|(s, _)| *s == seq));
-        match (planned_on, line.point()) {
-            (Some((_, m)), _) => Ok(*m),
-            (None, None) => self.frames.back().map(|(_, m)| *m).ok_or_else(|| "no_frame_mapping".into()),
-            (None, Some(_)) => Err("no_frame_mapping".into()),
-        }
+    /// Keep the newest `KEEP_FRAMES` frames, and any older one a queued
+    /// command was planned on: a step queued behind `wait 5000` twice must
+    /// still find its frame when its turn comes.
+    fn drop_old_frames(&mut self) {
+        let queued: Vec<u32> = self.queue.iter().filter_map(|c| c.frame_seq.or(c.seq)).collect();
+        let mut extra = self.frames.len().saturating_sub(KEEP_FRAMES);
+        self.frames.retain(|(seq, _)| {
+            let drop = extra > 0 && !queued.contains(seq);
+            if drop {
+                extra -= 1;
+            }
+            !drop
+        });
     }
 
     fn send_results(&mut self) -> Result<(), String> {
@@ -747,7 +744,13 @@ impl<T: Transport> Client<T> {
         if let Line::Open { target } = &line {
             return self.open(target);
         }
-        let mapping = self.mapping_for(c, &line)?;
+        let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
+        let mapping = self
+            .frames
+            .iter()
+            .find(|(s, _)| *s == seq)
+            .map(|(_, m)| *m)
+            .ok_or("no_frame_mapping")?;
         let events = plan::plan(&line, &mapping)?;
         if self.cfg.mode == Mode::DryRun {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();

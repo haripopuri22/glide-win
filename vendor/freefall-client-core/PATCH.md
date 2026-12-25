@@ -49,12 +49,11 @@ with nothing, so every Live click on the full screen was a grounding
 model's guess on a downscaled frame. Password fields stay out, as in every
 element table.
 
-## Keys after the window changed (glide-win)
+## Frames kept while a step waits (glide-win)
 
-`Session::mapping_for`: a key or text line (`press ctrl+l`, `type "…"`)
-whose frame is no longer kept runs with the newest frame. Upstream refused
-it with `no_frame_mapping`, so when a new window replaced the one a step
-was planned on (Chrome's profile picker giving way to the browser), the
-key failed and the brain stopped the task. Pointer lines still need their
-own frame: a click planned on a window that is gone could land anywhere.
+`Session::drop_old_frames`: the newest 16 frames are kept as upstream does,
+and so is any older frame a queued command was planned on. Upstream dropped
+it anyway, so a step queued behind long waits (`wait 5000` twice, while
+Live streams frames) found no frame when its turn came and failed with
+`no_frame_mapping`, and the brain stopped the task.
 
