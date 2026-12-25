@@ -74,6 +74,12 @@ download, not a replaced release.
 glide sits in the **tray**, by the clock (click **^** if Windows hides it). It
 starts its brain, Freefall's, and the icon says when the brain is ready.
 
+On a new install glide opens **glide: get started**, three steps with a
+button each: **Model and key...** (it says whether a real model is set or
+glide runs the scripted demo), **Listen for "Hey glide"**, and **Open glide**
+with a first task to try. It opens once; open it again from the tray menu,
+**Get started...**. The steps below say the same at more length.
+
 1. **No key yet?** Right-click the icon, **Model**, **Demo**. Demo is a
    scripted model with no key and no network. Then left-click the icon, type
    anything, and press **Run**: a **dry run** plans each step on your real

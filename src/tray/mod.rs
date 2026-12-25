@@ -4,6 +4,8 @@
 #[cfg(windows)]
 mod agents;
 #[cfg(windows)]
+mod controls;
+#[cfg(windows)]
 mod hands_free;
 #[cfg(windows)]
 mod model_dialog;
@@ -20,6 +22,8 @@ pub mod task;
 pub mod task_log;
 pub mod task_process;
 pub mod waiting;
+#[cfg(windows)]
+mod welcome;
 
 #[cfg(windows)]
 pub use shell::{TRAY_MUTEX, run};
