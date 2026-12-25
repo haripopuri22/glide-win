@@ -500,21 +500,29 @@ fn toggle_replies() {
 }
 
 /// Ask before a plain Enter in a text box, or stop asking, save the choice
-/// and start the brain again, which reads it when it starts.
+/// and start the brain again, which reads it when it starts. If it cannot
+/// start again now, nothing changes: the menu never shows a choice the
+/// running brain does not have.
 fn toggle_enter_asks() {
-    let Some(on) = with_tray(|tray| {
-        tray.enter_asks_on = !tray.enter_asks_on;
-        tray.enter_asks_on
-    }) else {
+    let Some(on) = with_tray(|tray| !tray.enter_asks_on) else {
         return;
     };
+    if popover::task_running() {
+        show_error("Stop the task or Live first: changing this starts glide's brain again.");
+        return;
+    }
     if let Err(e) = Settings::update(&settings_file(), |s| s.enter_asks_off = !on) {
-        with_tray(|tray| tray.enter_asks_on = !on);
         show_error(&format!("glide could not save this choice: {e}"));
         return;
     }
-    if let Err(why) = restart_brain(run_brain::brain_models(None)) {
-        show_error(why);
+    match restart_brain(run_brain::brain_models(None)) {
+        Ok(()) => {
+            with_tray(|tray| tray.enter_asks_on = on);
+        }
+        Err(why) => {
+            let _ = Settings::update(&settings_file(), |s| s.enter_asks_off = on);
+            show_error(why);
+        }
     }
 }
 
@@ -832,7 +840,10 @@ fn show_menu(window: HWND) {
             MENU_REPLIES,
             w!("Say glide's replies aloud"),
         );
-        let enter_asks_flags = match (enter_asks_on, starting) {
+        // Changing it starts the brain again: never while it is starting,
+        // or while a task or Live runs, which that would end.
+        let enter_asks_locked = starting || popover::task_running();
+        let enter_asks_flags = match (enter_asks_on, enter_asks_locked) {
             (true, false) => MF_STRING | MF_CHECKED,
             (false, false) => MF_STRING,
             (true, true) => MF_STRING | MF_CHECKED | MF_GRAYED,

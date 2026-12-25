@@ -44,12 +44,12 @@ commit pinned in Cargo.toml, with these patches applied in name order by
   a confirmation and type into Windows' own search.
 - `return-asks-setting.patch`: with `GLIDE_RETURN_ASKS=off`, which glide
   sets when the user turns off **Ask before Enter in text boxes**, a plain
-  Return (Shift at most) no longer asks only because the focus is unknown
-  or is a text box where Return may send. The rules (Ctrl+Return and other
-  send shortcuts, typed line breaks), the name floor (Send, Delete, Pay)
-  and a risk score at the threshold still ask. Upstream asks for every
-  Return it cannot place, and Live presses Return right after its clicks,
-  before a focus report can count: Live asked at nearly every search.
+  Return (Shift at most) into a text box the client named no longer asks
+  because Return there may send. Unknown focus still asks (it may be a
+  Delete button); `focus-report-wait.patch` then waits for glide's focus
+  report and judges again. The rules (Ctrl+Return and other send
+  shortcuts, typed line breaks), the name floor (Send, Delete, Pay) and a
+  risk score at the threshold still ask.
 - `unseen-results.patch`: a task whose result does not show on screen is
   not finished early, before the planner's next turn. A question ("tell me
   this PC's name") waits until a `say` line ran; a copy ("copy the Omega

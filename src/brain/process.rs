@@ -186,9 +186,11 @@ fn spawn(launch: &Launch, owner: Option<&OwnerToken>) -> Result<Child, StartErro
     // The user turned off "Ask before Enter in text boxes" (a brain patch,
     // return-asks-setting.patch, reads it).
     let settings = crate::settings::Settings::load(&crate::settings::settings_file());
-    if settings.enter_asks_off {
-        command.env(RETURN_ASKS_ENV, "off");
-    }
+    // Always set, so a stray one in this environment never overrules it.
+    command.env(
+        RETURN_ASKS_ENV,
+        if settings.enter_asks_off { "off" } else { "on" },
+    );
     without_console_window(&mut command);
     command.spawn().map_err(StartError::Spawn)
 }
