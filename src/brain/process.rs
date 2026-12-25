@@ -150,6 +150,9 @@ impl Drop for BrainProcess {
     }
 }
 
+/// Read by the patched brain's safety gate: "off" lets a plain Enter run.
+const RETURN_ASKS_ENV: &str = "GLIDE_RETURN_ASKS";
+
 fn spawn(launch: &Launch, owner: Option<&OwnerToken>) -> Result<Child, StartError> {
     if let Some(folder) = launch.log_file.parent() {
         std::fs::create_dir_all(folder).map_err(StartError::Log)?;
@@ -180,6 +183,12 @@ fn spawn(launch: &Launch, owner: Option<&OwnerToken>) -> Result<Child, StartErro
     }
     // Keys saved in glide go to the brain alone, never to a file or log.
     command.envs(crate::keys::for_brain());
+    // The user turned off "Ask before Enter in text boxes" (a brain patch,
+    // return-asks-setting.patch, reads it).
+    let settings = crate::settings::Settings::load(&crate::settings::settings_file());
+    if settings.enter_asks_off {
+        command.env(RETURN_ASKS_ENV, "off");
+    }
     without_console_window(&mut command);
     command.spawn().map_err(StartError::Spawn)
 }

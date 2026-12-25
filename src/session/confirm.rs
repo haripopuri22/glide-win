@@ -154,18 +154,16 @@ pub fn ask_in_a_box(summary: &str, countdown: Duration) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{
         FindWindowW, GetForegroundWindow, IDNO, IDYES, MB_DEFBUTTON2, MB_ICONWARNING,
         MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MessageBoxW, PostMessageW, SetForegroundWindow,
-        WM_COMMAND,
+        SetWindowTextW, WM_COMMAND,
     };
     use windows::core::HSTRING;
 
     let number = BOXES.fetch_add(1, Ordering::SeqCst) + 1;
-    let title = format!(
-        "glide: allow this step? ({} s) #{number}",
-        countdown.as_secs()
-    );
+    let title = box_title(number, countdown.as_secs());
     let text = format!(
         "glide is about to: {summary}\n\nThis can lose unsaved work or reach other people. \
-         Allow it?\n\nNo answer in {} seconds means no.",
+         Allow it?\n\nYes runs it; No skips it. No answer in {} seconds (the title counts \
+         down) means no.",
         countdown.as_secs()
     );
     // The box takes the foreground, and Windows does not hand it back to the
@@ -193,23 +191,47 @@ pub fn ask_in_a_box(summary: &str, countdown: Duration) -> bool {
         };
         let _ = sender.send(answer == IDYES);
     });
-    let answer = receiver.recv_timeout(countdown);
-    give_back();
-    match answer {
-        Ok(answer) => answer,
-        Err(_) => {
-            // Answered No for the user: a Yes/No box ignores WM_CLOSE, and
-            // one left up would take a late Yes that counts for nothing.
-            // SAFETY: our own box, found by its own title.
-            unsafe {
-                if let Ok(open) = FindWindowW(None, &HSTRING::from(title)) {
-                    let _ =
-                        PostMessageW(Some(open), WM_COMMAND, WPARAM(IDNO.0 as usize), LPARAM(0));
-                }
-            }
-            false
+    // The title counts down each second, so the time left shows.
+    let mut shown = None;
+    let mut left = countdown.as_secs();
+    let answer = loop {
+        match receiver.recv_timeout(Duration::from_secs(1).min(countdown)) {
+            Ok(answer) => break Some(answer),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break None,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
         }
-    }
+        // SAFETY: our own box, found once by its first title.
+        if shown.is_none() {
+            shown = unsafe { FindWindowW(None, &HSTRING::from(title.as_str())) }.ok();
+        }
+        left = left.saturating_sub(1);
+        if left == 0 {
+            break None;
+        }
+        if let Some(open) = shown {
+            // SAFETY: our own box; a closed one only fails.
+            let _ = unsafe { SetWindowTextW(open, &HSTRING::from(box_title(number, left))) };
+        }
+    };
+    give_back();
+    answer.unwrap_or_else(|| {
+        // Answered No for the user: a Yes/No box ignores WM_CLOSE, and one
+        // left up would take a late Yes that counts for nothing.
+        let open =
+            shown.or_else(|| unsafe { FindWindowW(None, &HSTRING::from(title.as_str())) }.ok());
+        if let Some(open) = open {
+            // SAFETY: our own box.
+            let _ =
+                unsafe { PostMessageW(Some(open), WM_COMMAND, WPARAM(IDNO.0 as usize), LPARAM(0)) };
+        }
+        false
+    })
+}
+
+/// The box's title, with the seconds left.
+#[cfg(windows)]
+fn box_title(number: u64, seconds_left: u64) -> String {
+    format!("glide: allow this step? {seconds_left} s left #{number}")
 }
 
 #[cfg(test)]
@@ -296,5 +318,12 @@ mod tests {
         let click = event(UserEventKind::MouseDown);
         let mut drain = ignore_answer_clicks(move || vec![click, esc, esc], asked);
         assert_eq!(drain(), vec![esc, esc]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_box_title_shows_the_seconds_left() {
+        assert_eq!(box_title(3, 60), "glide: allow this step? 60 s left #3");
+        assert_eq!(box_title(3, 9), "glide: allow this step? 9 s left #3");
     }
 }

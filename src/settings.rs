@@ -27,6 +27,8 @@ pub struct Settings {
     pub silent_replies: bool,
     /// Hold-to-talk (Ctrl+Space) is turned off (`talk_key=off`).
     pub talk_key_off: bool,
+    /// A plain Enter in a text box runs without asking (`enter_asks=off`).
+    pub enter_asks_off: bool,
 }
 
 impl Settings {
@@ -46,6 +48,7 @@ impl Settings {
                 Some(("app", value)) => settings.app = non_empty(value),
                 Some(("replies", value)) => settings.silent_replies = value.trim() == "silent",
                 Some(("talk_key", value)) => settings.talk_key_off = value.trim() == "off",
+                Some(("enter_asks", value)) => settings.enter_asks_off = value.trim() == "off",
                 _ => {}
             }
         }
@@ -78,6 +81,9 @@ impl Settings {
         }
         if self.talk_key_off {
             text.push_str("talk_key=off\n");
+        }
+        if self.enter_asks_off {
+            text.push_str("enter_asks=off\n");
         }
         text
     }
@@ -225,6 +231,7 @@ mod tests {
             app: Some("notepad".into()),
             silent_replies: true,
             talk_key_off: true,
+            enter_asks_off: true,
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);

@@ -1,0 +1,31 @@
+--- a/src/freefall/server/dispatch.py	2026-12-22 23:50:46.805788100 +0530
++++ b/src/freefall/server/dispatch.py	2026-12-22 23:50:46.885387100 +0530
+@@ -20,6 +20,9 @@
+ from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
+ from ..tasks.routines import Recording
+ 
++# glide-win: how long the user has to answer a confirmation.
++CONFIRM_S = 300
++
+ 
+ def target(cmd, frame):
+     if cmd.verb in ELEMENT_REF_VERBS:
+@@ -177,14 +180,16 @@
+             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
+         )
+         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
++        # glide-win: five minutes to answer, not one: a user away from the
++        # screen for a minute came back to a step answered no for them.
+         approved = await s.request(
+             key,
+             "confirm.request",
+-            60,
++            CONFIRM_S,
+             confirm_id=key,
+             cmd_id=s.cmd_id,
+             summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
+-            countdown_s=60,
++            countdown_s=CONFIRM_S,
+         )
+         await s.label("Working")
+         return approved is True

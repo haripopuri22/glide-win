@@ -144,7 +144,12 @@ it starts. Windows' own speech engine listens for the wake phrase, on your PC;
 only what you say after it is sent, as a held Ctrl+Space would send it.
 It needs Windows' English (United States) speech language
 (`start ms-settings:speech`); `glide doctor` says whether it is there. Drive
-still asks, in a box, before a step that closes, sends or deletes. As with
+still asks, in a box, before a step that closes, sends or deletes; the
+box's title counts down the five minutes you have, and no answer means no.
+An Enter in a text box asks when glide cannot tell a search box from a chat
+box, where Enter sends: turn off **Ask before Enter in text boxes** in the
+tray menu to let a plain Enter run (Ctrl+Enter and a Send, Delete or Pay
+button still ask). As with
 any smart speaker, glide cannot tell your voice from another's: with Drive
 picked, anyone in the room, or a video or call playing aloud, can start a task
 by saying "Hey glide". Turn listening off, or pick Dry run, when that matters.

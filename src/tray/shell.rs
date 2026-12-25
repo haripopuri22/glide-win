@@ -65,6 +65,7 @@ const MENU_REPLIES: usize = 7;
 const MENU_TALK_KEY: usize = 8;
 const MENU_MODEL_DIALOG: usize = 9;
 const MENU_LIVE: usize = 10;
+const MENU_ENTER_ASKS: usize = 11;
 /// Live mode's default model is Gemini's, as in Freefall.
 const LIVE_KEY: &str = "GEMINI_API_KEY";
 /// Hands-free hears an utterance only after the silence that ends it: what
@@ -102,6 +103,8 @@ struct Tray {
     replies_on: bool,
     /// Hold-to-talk (Ctrl+Space) is wanted; the tray may still not hold it.
     talk_key_on: bool,
+    /// A plain Enter in a text box asks first (saved in settings).
+    enter_asks_on: bool,
     /// Listening for it, once the brain is ready.
     hands_free: Option<Listening>,
 }
@@ -178,6 +181,7 @@ fn open() -> Result<(), String> {
             hands_free_on: settings.hands_free,
             replies_on: !settings.silent_replies,
             talk_key_on: !settings.talk_key_off,
+            enter_asks_on: !settings.enter_asks_off,
             hands_free: None,
         })
     });
@@ -495,6 +499,25 @@ fn toggle_replies() {
     }
 }
 
+/// Ask before a plain Enter in a text box, or stop asking, save the choice
+/// and start the brain again, which reads it when it starts.
+fn toggle_enter_asks() {
+    let Some(on) = with_tray(|tray| {
+        tray.enter_asks_on = !tray.enter_asks_on;
+        tray.enter_asks_on
+    }) else {
+        return;
+    };
+    if let Err(e) = Settings::update(&settings_file(), |s| s.enter_asks_off = !on) {
+        with_tray(|tray| tray.enter_asks_on = !on);
+        show_error(&format!("glide could not save this choice: {e}"));
+        return;
+    }
+    if let Err(why) = restart_brain(run_brain::brain_models(None)) {
+        show_error(why);
+    }
+}
+
 fn save_hands_free(on: bool) {
     if let Err(e) = Settings::update(&settings_file(), |s| s.hands_free = on) {
         show_error(&format!("glide could not save this choice: {e}"));
@@ -691,7 +714,7 @@ fn is_taskbar_created(message: u32) -> bool {
 fn show_menu(window: HWND) {
     let Some((
         (status_line, current, starting, talk_line),
-        (agents_on, agents_line, hands_free_on, replies_on, talk_key_on),
+        (agents_on, agents_line, hands_free_on, replies_on, talk_key_on, enter_asks_on),
     )) = with_tray(|tray| {
         let starting = tray.status == BrainStatus::Starting;
         let agents_line = if tray.agents.is_some() {
@@ -714,6 +737,7 @@ fn show_menu(window: HWND) {
                 tray.hands_free_on,
                 tray.replies_on,
                 tray.talk_key_on,
+                tray.enter_asks_on,
             ),
         )
     })
@@ -808,6 +832,18 @@ fn show_menu(window: HWND) {
             MENU_REPLIES,
             w!("Say glide's replies aloud"),
         );
+        let enter_asks_flags = match (enter_asks_on, starting) {
+            (true, false) => MF_STRING | MF_CHECKED,
+            (false, false) => MF_STRING,
+            (true, true) => MF_STRING | MF_CHECKED | MF_GRAYED,
+            (false, true) => MF_STRING | MF_GRAYED,
+        };
+        let _ = AppendMenuW(
+            menu,
+            enter_asks_flags,
+            MENU_ENTER_ASKS,
+            w!("Ask before Enter in text boxes"),
+        );
         let agents_flags = if agents_on {
             MF_STRING | MF_CHECKED
         } else {
@@ -852,6 +888,7 @@ fn show_menu(window: HWND) {
         MENU_AGENTS => toggle_agents(),
         MENU_HANDS_FREE => toggle_hands_free(),
         MENU_REPLIES => toggle_replies(),
+        MENU_ENTER_ASKS => toggle_enter_asks(),
         MENU_TALK_KEY => toggle_talk_key(window),
         MENU_MODEL_DIALOG => super::model_dialog::show(with_tray(|tray| tray.model).flatten()),
         MENU_LIVE => {
@@ -925,6 +962,24 @@ pub(super) const BRAIN_STARTING: &str = "glide's brain is still starting: try ag
 /// Save `spec` as the pick and restart the brain with it, and with any key
 /// saved meanwhile. Not while a brain is starting: one at a time.
 pub(super) fn use_model(model: &'static Model, spec: String) -> Result<(), &'static str> {
+    if with_tray(|tray| tray.status == BrainStatus::Starting) == Some(true) {
+        return Err(BRAIN_STARTING);
+    }
+    let saved = Settings::update(&settings_file(), |s| s.model = Some(spec.clone()));
+    let models = BrainModels::new(Some(&spec), FreefallConfig::from_environment(), &has_key);
+    restart_brain(models)?;
+    with_tray(|tray| tray.model = Some(model));
+    if let Err(e) = saved {
+        show_error(&format!(
+            "glide switched to {}, but could not save the choice: {e}",
+            model.name
+        ));
+    }
+    Ok(())
+}
+
+/// Stop the brain and start it again with `models`, once it is not starting.
+fn restart_brain(models: BrainModels) -> Result<(), &'static str> {
     let Some((window, starting)) =
         with_tray(|tray| (tray.window, tray.status == BrainStatus::Starting))
     else {
@@ -933,7 +988,6 @@ pub(super) fn use_model(model: &'static Model, spec: String) -> Result<(), &'sta
     if starting {
         return Err(BRAIN_STARTING);
     }
-    let saved = Settings::update(&settings_file(), |s| s.model = Some(spec.clone()));
     // Stop the old brain before the new one opens the log; its app session
     // goes with it and reconnects to the new one.
     with_tray(|tray| {
@@ -945,19 +999,9 @@ pub(super) fn use_model(model: &'static Model, spec: String) -> Result<(), &'sta
         state.keys = keys_the_brain_gets();
         state.write();
     }
-    let models = BrainModels::new(Some(&spec), FreefallConfig::from_environment(), &has_key);
     let brain_result = start_brain_in_background(window, models);
-    with_tray(|tray| {
-        tray.model = Some(model);
-        tray.brain_result = brain_result;
-    });
+    with_tray(|tray| tray.brain_result = brain_result);
     set_status(BrainStatus::Starting);
-    if let Err(e) = saved {
-        show_error(&format!(
-            "glide switched to {}, but could not save the choice: {e}",
-            model.name
-        ));
-    }
     Ok(())
 }
 
