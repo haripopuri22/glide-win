@@ -39,3 +39,13 @@ kind 2; `set_voice_sink` receives the agent's voice (media kind 3, which the
 skeleton dropped) and `set_live_sink` each `live.*` event with its data
 (`BrainEvent::Other` keeps only the type). `VoiceSink` and `LiveSink` are
 exported from `lib.rs`.
+
+## Live lookups on the full screen (glide-win)
+
+`Session::set_lookup_target`: with the whole screen shared, `ax.query` (a
+Live lookup of "the search field") is answered with the elements of the app
+in front, which glide names (not glide's own windows). Upstream answers it
+with nothing, so every Live click on the full screen was a grounding
+model's guess on a downscaled frame. Password fields stay out, as in every
+element table.
+

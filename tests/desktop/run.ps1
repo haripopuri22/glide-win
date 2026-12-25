@@ -745,6 +745,56 @@ if ($Tier -contains "live") {
         Write-Result "live: a spoken question answered from the screen (Guide)" $(if ($passed) { "PASS" } else { "FAIL" }) ("{0}; {1}; answered {2:N1} s after the start" -f $heard, $answer, $took)
     }
 
+    Case "live: one spoken click, found by name (Drive)" {
+        $fx = Start-Fixture
+        Set-FixtureFocus $fx
+        $out = Join-Path $work "live-click-out.txt"
+        $err = Join-Path $work "live-click-err.txt"
+        $speech = New-Speech "Click the Find button."
+        $argv = @("live", "--brain", $url, "--mode", "drive", "--drive-consent", "--private", "glide_fixture", "--wav", "`"$speech`"")
+        $start = Now
+        $live = Start-Process $exe -ArgumentList $argv -RedirectStandardOutput $out -RedirectStandardError $err -PassThru -WindowStyle Hidden
+        $reached = 0
+        for ($i = 0; $i -lt 120 -and $reached -lt 1 -and -not $live.HasExited; $i++) {
+            Start-Sleep -Milliseconds 500
+            $reached = Get-Reached $fx @('find open')
+        }
+        $took = ((Now) - $start) / 1000
+        Stop-Process -Id $live.Id -Force -ErrorAction SilentlyContinue
+        $reached = Get-Reached $fx @('find open')
+        Stop-Fixture $fx
+        foreach ($f in $out, $err) { Get-Content $f -ErrorAction SilentlyContinue | Add-Content (Join-Path $work "glide.log") }
+        Write-Result "live: one spoken click, found by name (Drive)" $(if ($reached -eq 1) { "PASS" } else { "FAIL" }) ("find bar {0} in {1:N1} s" -f $(if ($reached) { "opened" } else { "not opened" }), $took)
+    }
+
+    Case "live: one spoken click on the full screen (Drive)" {
+        $fx = Start-Fixture
+        Set-FixtureFocus $fx
+        # Maximized over the whole screen, so the shared screen is the fixture.
+        if (-not ("User.Show" -as [type])) { Add-Type -Namespace User -Name Show -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int cmd);' }
+        $fx.App.Refresh()
+        [User.Show]::ShowWindow($fx.App.MainWindowHandle, 3) | Out-Null
+        Start-Sleep 1
+        $out = Join-Path $work "live-full-out.txt"
+        $err = Join-Path $work "live-full-err.txt"
+        $speech = New-Speech "Type apple into the search box."
+        $argv = @("live", "--brain", $url, "--mode", "drive", "--drive-consent", "--wav", "`"$speech`"")
+        $start = Now
+        $live = Start-Process $exe -ArgumentList $argv -RedirectStandardOutput $out -RedirectStandardError $err -PassThru -WindowStyle Hidden
+        $typed = @('text search=(?i)\W*apple\W*$')
+        $reached = 0
+        for ($i = 0; $i -lt 120 -and $reached -lt 1 -and -not $live.HasExited; $i++) {
+            Start-Sleep -Milliseconds 500
+            $reached = Get-Reached $fx $typed
+        }
+        $took = ((Now) - $start) / 1000
+        Stop-Process -Id $live.Id -Force -ErrorAction SilentlyContinue
+        $reached = Get-Reached $fx $typed
+        Stop-Fixture $fx
+        foreach ($f in $out, $err) { Get-Content $f -ErrorAction SilentlyContinue | Add-Content (Join-Path $work "glide.log") }
+        Write-Result "live: one spoken click on the full screen (Drive)" $(if ($reached -eq 1) { "PASS" } else { "FAIL" }) ("search box {0} in {1:N1} s" -f $(if ($reached) { "reads apple" } else { "does not read apple" }), $took)
+    }
+
     Case "live: a spoken task of several steps, done hands-free (Drive)" {
         $fx = Start-Fixture
         Set-FixtureFocus $fx

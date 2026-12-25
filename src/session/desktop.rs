@@ -177,6 +177,8 @@ fn start(
         })),
         None => client.set_focus_reader(Box::new(super::focus::focused)),
     }
+    // A Live lookup on the full screen reads the app in front.
+    client.set_lookup_target(Box::new(super::focus::front_app));
     // The session owns the monitor; its hooks come off when the session ends.
     if matches!(a.mode, Mode::Background | Mode::Drive) {
         let in_front = a.mode == Mode::Drive;

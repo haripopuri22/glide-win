@@ -35,6 +35,13 @@ commit pinned in Cargo.toml, with these patches applied in name order by
   (12 to 17 s, the planner using element commands); one delegated after
   the first two sentences and did those two; one said it would and called
   no tool. Asking Live to wait for the whole request did worse (1 of 3).
+- `live-windows-roles.patch`: Live's target lookup (`live/resolve.py`)
+  knows the Windows client's roles (`field`, `textfield`, `button`,
+  `link`, `tab`, `menuitem`, ...) beside the Mac's (`AXTextField`, ...).
+  Upstream knows only the Mac's, so on Windows "the search field" scored
+  below its bar and every spoken target went to a model pick or a vision
+  guess on a downscaled frame: before, none of "search field", "Search
+  button", "find button" matched a fixture-like table; after, all did.
 - `open-on-windows.patch`: the planner prompt offers `open "Name"` on
   Windows, as upstream does on macOS, and says to use it rather than Start,
   Run or alt+tab; the Background refusal points to it too. Upstream's
