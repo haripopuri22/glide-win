@@ -27,8 +27,11 @@ pub struct Settings {
     pub silent_replies: bool,
     /// Hold-to-talk (Ctrl+Space) is turned off (`talk_key=off`).
     pub talk_key_off: bool,
-    /// A plain Enter in a text box runs without asking (`enter_asks=off`).
-    pub enter_asks_off: bool,
+    /// A plain Enter in a text box asks first (`enter_asks=on`). Off by
+    /// default: a search box's Enter is most tasks' next step, and a box for
+    /// each one stopped hands-free work. Send, Delete or Pay buttons,
+    /// Ctrl+Enter and an Enter where focus is unknown ask either way.
+    pub enter_asks: bool,
 }
 
 impl Settings {
@@ -48,7 +51,7 @@ impl Settings {
                 Some(("app", value)) => settings.app = non_empty(value),
                 Some(("replies", value)) => settings.silent_replies = value.trim() == "silent",
                 Some(("talk_key", value)) => settings.talk_key_off = value.trim() == "off",
-                Some(("enter_asks", value)) => settings.enter_asks_off = value.trim() == "off",
+                Some(("enter_asks", value)) => settings.enter_asks = value.trim() == "on",
                 _ => {}
             }
         }
@@ -82,8 +85,8 @@ impl Settings {
         if self.talk_key_off {
             text.push_str("talk_key=off\n");
         }
-        if self.enter_asks_off {
-            text.push_str("enter_asks=off\n");
+        if self.enter_asks {
+            text.push_str("enter_asks=on\n");
         }
         text
     }
@@ -168,6 +171,13 @@ mod tests {
     }
 
     #[test]
+    fn enter_asks_only_when_turned_on() {
+        assert!(!Settings::parse("").enter_asks);
+        assert!(!Settings::parse("enter_asks=off").enter_asks);
+        assert!(Settings::parse("enter_asks=on").enter_asks);
+    }
+
+    #[test]
     fn hands_free_is_off_unless_turned_on() {
         assert!(!Settings::parse("agents=on").hands_free);
         assert!(Settings::parse("hands_free=on").hands_free);
@@ -231,7 +241,7 @@ mod tests {
             app: Some("notepad".into()),
             silent_replies: true,
             talk_key_off: true,
-            enter_asks_off: true,
+            enter_asks: true,
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);

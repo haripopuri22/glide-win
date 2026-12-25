@@ -188,7 +188,7 @@ fn open() -> Result<(), String> {
             awaiting_follow_up: false,
             replies_on: !settings.silent_replies,
             talk_key_on: !settings.talk_key_off,
-            enter_asks_on: !settings.enter_asks_off,
+            enter_asks_on: settings.enter_asks,
             hands_free: None,
         })
     });
@@ -541,7 +541,7 @@ fn toggle_enter_asks() {
         show_error("Stop the task or Live first: changing this starts glide's brain again.");
         return;
     }
-    if let Err(e) = Settings::update(&settings_file(), |s| s.enter_asks_off = !on) {
+    if let Err(e) = Settings::update(&settings_file(), |s| s.enter_asks = on) {
         show_error(&format!("glide could not save this choice: {e}"));
         return;
     }
@@ -550,7 +550,7 @@ fn toggle_enter_asks() {
             with_tray(|tray| tray.enter_asks_on = on);
         }
         Err(why) => {
-            let _ = Settings::update(&settings_file(), |s| s.enter_asks_off = on);
+            let _ = Settings::update(&settings_file(), |s| s.enter_asks = !on);
             show_error(why);
         }
     }
