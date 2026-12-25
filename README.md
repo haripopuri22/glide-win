@@ -64,8 +64,12 @@ uninstalling.
 | **Drive** | Uses your real mouse and keyboard, across as many apps as the task needs | "Open Chrome, find the latest mail from Alex" |
 
 Drive asks once whether glide may use your mouse and keyboard, asks again
-before a step that sends, deletes or closes an app (no answer in 60 seconds
-means no). With the whole screen shared, it never types into a terminal or
+before a step that sends, deletes or closes an app (the box counts down
+five minutes; no answer means no). An Enter in a text box asks too, since
+in a chat box it sends: turn off **Ask before Enter in text boxes** in the
+tray menu to let a plain Enter in a text box run; Ctrl+Enter, buttons named
+Send, Delete or Pay, Enter where glide cannot see what has focus, and steps
+the safety check scores risky still ask. With the whole screen shared, it never types into a terminal or
 a launcher that runs what is typed. **Esc twice stops everything.**
 
 ## Models

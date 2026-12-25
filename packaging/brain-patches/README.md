@@ -5,6 +5,9 @@ contributors) from https://github.com/walidboulanouar/freefall at the
 commit pinned in Cargo.toml, with these patches applied in name order by
 `packaging/bundle-brain.ps1`:
 
+- `confirm-five-minutes.patch`: the user has five minutes to answer a
+  confirmation, not one; no answer still means no. glide's box counts the
+  time down in its title (`src/session/confirm.rs`).
 - `empty-reply-retry.patch`: an empty planner reply (nothing of the turn
   ran) goes on to the next turn, as 0.2.0 did, with the feedback and
   pictures the empty call took and a note that the reply was empty; the
@@ -39,6 +42,14 @@ commit pinned in Cargo.toml, with these patches applied in name order by
   glide's client opens apps by name (`src/session/open_app.rs`). Without
   it the model opened apps through Win+R and Start search, which ask for
   a confirmation and type into Windows' own search.
+- `return-asks-setting.patch`: with `GLIDE_RETURN_ASKS=off`, which glide
+  sets when the user turns off **Ask before Enter in text boxes**, a plain
+  Return (Shift at most) into a text box the client named no longer asks
+  because Return there may send. Unknown focus still asks (it may be a
+  Delete button); `focus-report-wait.patch` then waits for glide's focus
+  report and judges again. The rules (Ctrl+Return and other send
+  shortcuts, typed line breaks), the name floor (Send, Delete, Pay) and a
+  risk score at the threshold still ask.
 - `unseen-results.patch`: a task whose result does not show on screen is
   not finished early, before the planner's next turn. A question ("tell me
   this PC's name") waits until a `say` line ran; a copy ("copy the Omega
